@@ -93,7 +93,7 @@ capturesRouter.post(
       }
 
       const trailing = stripUrl(raw, url);
-      const sharedText = [parsed.data.text, trailing, parsed.data.note].filter(Boolean).join('\n').trim() || null;
+      const sharedText = [...new Set([stripUrl(parsed.data.text, url), trailing].filter(Boolean))].join('\n') || null;
 
       const { job, deduped } = createOrGetJob({
         userId: user.userId,

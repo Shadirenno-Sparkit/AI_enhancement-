@@ -62,6 +62,7 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
     // stays hermetic and fast on machines where yt-dlp/ffmpeg *are* installed.
     // Without this the fetcher shells out to the network for every fixture URL
     // and the suite goes from ~17s to ~70s of failed downloads.
+    AGENT_REACH_BIN: '',
     YTDLP_BIN: 'aiapp-no-such-binary',
     FFMPEG_BIN: 'aiapp-no-such-binary',
     YTDLP_COOKIES_FROM_BROWSER: '',

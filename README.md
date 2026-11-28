@@ -84,6 +84,40 @@ For development with hot reload:
 npm run dev     # API on :4000, PWA on :5173
 ```
 
+### Read public links with Agent Reach
+
+Agent Reach is an optional server-side reader. Once enabled, share or paste
+links in **Capture** as usual. It reads public GitHub repositories, issues and
+pull requests, tries public page text for Reddit posts and LinkedIn job
+listings, and can recover plain English YouTube captions when the built-in
+caption path yields none. Reddit and LinkedIn public reads send the public
+link to Jina Reader or Exa and may return partial text. Those readers provide
+page text only.
+
+Install the upstream CLI on the machine that runs the app using
+[uv](https://docs.astral.sh/uv/getting-started/installation/):
+
+```bash
+uv tool install https://github.com/Panniantong/Agent-Reach/releases/download/v1.6.1/agent-reach.zip
+agent-reach github read https://github.com/Panniantong/Agent-Reach --backend github-api
+agent-reach youtube subtitle dQw4w9WgXcQ --lang en,en-orig
+command -v agent-reach
+```
+
+Set `AGENT_REACH_BIN` in the app's `.env` to the absolute executable path
+printed by the last command and restart the application. For a container
+deployment using the included Compose file, set `INSTALL_AGENT_REACH=true`
+and `AGENT_REACH_BIN=/opt/agent-reach/bin/agent-reach` in `.env`, then run
+`docker compose up -d --build`. The public integration uses its own runtime
+directory and requires no browser setup or sign-in.
+
+For Instagram Reels, TikTok and other links whose media is unavailable, open
+the capture and use **Paste a caption or transcript** when extraction fails
+or is marked low confidence. Paste the original post text or spoken
+transcript and choose **Analyze this text**. The original URL stays attached
+to the same capture. Use **Retry extraction** or **Re-run stronger** to try
+the link again.
+
 ### Turning on the full pipeline
 
 | Add to `.env` | What it unlocks |

@@ -116,7 +116,7 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
   let extraction: CachedExtraction | null =
     options.force || !isLink ? null : cacheGet<CachedExtraction>(job.userId, cacheKey);
 
-  if (!isLink) {
+  if (!isLink || job.bodyText?.trim()) {
     // Text the user supplied directly. It is verbatim by definition, so it
     // enters as one full-confidence segment rather than going through a
     // waterfall that has nothing to add.
@@ -133,9 +133,12 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
       title: job.title ?? null,
       author: null,
       postDescription: null,
-      fetchMethods: [`direct_${job.inputKind}`],
+      fetchMethods: [isLink ? 'user-provided-source' : `direct_${job.inputKind}`],
       failureReason: segments.length === 0 ? 'This capture arrived empty.' : null,
     };
+    if (isLink && job.note?.trim()) {
+      segments.push({ order: segments.length, text: `User note: ${job.note}`, provenance: 'user_note', confidence: 1 });
+    }
     updateJob(jobId, { state: 'TRANSCRIBED' });
   } else if (extraction) {
     log.info('reusing cached extraction', { jobId });
@@ -153,18 +156,26 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
       cookiesFilePath: socialSession?.cookiesFilePath ?? null,
     }).finally(() => socialSession?.cleanup());
 
+    // A share sheet can include the post caption even while the site blocks
+    // media retrieval. Keep that evidence and discard the blocked page itself.
+    const sharedCaption = job.sharedText?.replaceAll(job.url, '').trim();
+    const hasSharedCaption = Boolean(sharedCaption && sharedCaption !== job.note?.trim());
+    const requiresSignIn = media.needsSignIn && !hasSharedCaption;
+
     updateJob(jobId, {
       state: 'FETCHED',
       title: media.title ?? job.title,
-      statusMessage: media.inaccessible
-        ? media.needsSignIn
-          ? `Sign in to ${PLATFORM_LABELS[platform]} once so this post can be read.`
-          : 'The content could not be retrieved. Treating this as an extraction failure…'
-        : 'Got the content. Reading the transcript and on-screen text…',
+      statusMessage: requiresSignIn
+        ? `Sign in to ${PLATFORM_LABELS[platform]} once so this post can be read.`
+        : media.inaccessible
+          ? hasSharedCaption
+            ? 'Reading the caption you shared…'
+            : 'The content could not be retrieved. Checking what was shared with it…'
+          : 'Got the content. Reading the transcript and on-screen text…',
     });
 
     // ── TRANSCRIBED ─────────────────────────────────────────────────────────
-    const transcript = media.needsSignIn
+    const transcript = requiresSignIn
       ? {
           segments: [],
           language: 'en',
@@ -175,9 +186,9 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
           failureReason: media.inaccessibleReason ?? `Sign in to ${PLATFORM_LABELS[platform]} to read this post.`,
         }
       : await runTranscriptWaterfall({
-          media,
+          media: media.needsSignIn ? { subtitleFiles: [], imagePaths: [], methods: [] } : media,
           platform,
-          sharedText: job.sharedText,
+          sharedText: hasSharedCaption ? sharedCaption : null,
           note: job.note,
         });
 
@@ -192,10 +203,10 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
       methodsUsed: transcript.methodsUsed,
       title: media.title,
       author: media.author,
-      postDescription: media.description,
+      postDescription: media.needsSignIn ? null : media.description,
       fetchMethods: media.methods,
       failureReason: transcript.failureReason,
-      needsSignIn: media.needsSignIn,
+      needsSignIn: requiresSignIn,
       signInHost: media.signInHost,
     };
 

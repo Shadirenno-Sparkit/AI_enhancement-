@@ -46,6 +46,47 @@ const DECISION_OPTIONS: { id: DecisionChoice; label: string }[] = [
   { id: 'approve', label: 'Approve' },
 ];
 
+function SourceTextRecovery({ jobId, onSubmitted }: { jobId: string; onSubmitted: () => void }): JSX.Element {
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  return (
+    <details className="card">
+      <summary>Paste a caption or transcript</summary>
+      <form onSubmit={async (event) => {
+        event.preventDefault();
+        setBusy(true);
+        setError(null);
+        try {
+          await api.rerun(jobId, text.trim());
+          onSubmitted();
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Could not submit the source text.');
+        } finally {
+          setBusy(false);
+        }
+      }}>
+        <div className="field">
+          <label className="field__label" htmlFor="recovery-source-text">Text from the original post</label>
+          <textarea
+            id="recovery-source-text"
+            className="textarea"
+            value={text}
+            onChange={(event) => setText(event.target.value)}
+            maxLength={20_000}
+            required
+          />
+        </div>
+        {error ? <Notice kind="danger">{error}</Notice> : null}
+        <button className="btn btn--secondary btn--sm" disabled={busy || text.trim().length < 3}>
+          Analyze this text
+        </button>
+      </form>
+    </details>
+  );
+}
+
 /**
  * The review screen (spec §4.5).
  *
@@ -199,6 +240,16 @@ export function Review({ jobId, toast }: { jobId: string; toast: (message: strin
             Re-run stronger
           </button>
         </Notice>
+      ) : null}
+
+      {!processing && job.inputKind === 'link' &&
+      (job.state === 'FAILED' || job.state === 'NEEDS_INPUT' ||
+        (status.data.lowConfidence && ['NO_ACTION', 'AWAITING_PLAN', 'SPEC_READY', 'AWAITING_DECISION'].includes(job.state))) ? (
+        <SourceTextRecovery
+          key={jobId}
+          jobId={jobId}
+          onSubmitted={() => { toast('Reading the text you provided'); status.reload(); }}
+        />
       ) : null}
 
       {specId && spec.data ? <SpecReview view={spec.data} onChanged={() => spec.reload()} toast={toast} /> : null}

@@ -39,6 +39,19 @@ RUN apt-get update \
  && apt-get purge -y curl && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
+# Optional, pinned public-source adapter. Install inside the container so the
+# worker can run it directly without mounting any host browser state.
+ARG INSTALL_AGENT_REACH=false
+RUN if [ "$INSTALL_AGENT_REACH" = "true" ]; then \
+      apt-get update \
+      && apt-get install -y --no-install-recommends python3-venv \
+      && python3 -m venv /opt/agent-reach \
+      && /opt/agent-reach/bin/pip install --no-cache-dir \
+        https://github.com/Panniantong/Agent-Reach/releases/download/v1.6.1/agent-reach.zip \
+      && /opt/agent-reach/bin/agent-reach version \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+
 WORKDIR /app
 ENV NODE_ENV=production PORT=4000
 

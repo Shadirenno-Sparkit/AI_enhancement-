@@ -1,6 +1,9 @@
 services:
   app:
-    build: .
+    build:
+      context: .
+      args:
+        INSTALL_AGENT_REACH: ${INSTALL_AGENT_REACH:-false}
     image: ai-enhancement-app
     restart: unless-stopped
     ports:

@@ -118,6 +118,7 @@ export interface Config {
   openaiBaseUrl: string;
   openaiInputUsdPerMTok: number;
   openaiOutputUsdPerMTok: number;
+  agentReachBin: string;
   ytdlpBin: string;
   /** Browser to lift cookies from, e.g. "chrome" | "safari" | "firefox". */
   ytdlpCookiesFromBrowser: string;
@@ -200,6 +201,7 @@ export function loadConfig(): Config {
     whisperModel: str('WHISPER_MODEL', 'large-v3'),
     visionProvider: str('VISION_PROVIDER', 'openai'),
     tesseractBin: str('TESSERACT_BIN', 'tesseract'),
+    agentReachBin: str('AGENT_REACH_BIN', ''),
     ytdlpBin: str('YTDLP_BIN', 'yt-dlp'),
     // Instagram (and increasingly TikTok) return an empty media response to
     // signed-out clients. Point one of these at your own session to fetch the

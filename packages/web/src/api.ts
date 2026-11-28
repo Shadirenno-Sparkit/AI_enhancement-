@@ -311,7 +311,10 @@ export const api = {
 
   run: (runId: string) => request<{ run: ImplementationRun }>(`/v1/runs/${runId}`),
 
-  rerun: (jobId: string) => request<{ jobId: string }>(`/v1/links/${jobId}/rerun`, { method: 'POST' }),
+  rerun: (jobId: string, sourceText?: string) => request<{ jobId: string }>(`/v1/links/${jobId}/rerun`, {
+    method: 'POST',
+    ...(sourceText ? { body: { sourceText } } : {}),
+  }),
 
   deleteLink: (jobId: string) => request<void>(`/v1/links/${jobId}`, { method: 'DELETE' }),
 

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_FILES, INDEX_FILE } from '@aiapp/shared';
 import { createHarness, clearProviderStubs, stubAsr, stubVision, type Harness } from './harness.js';
 import { drain } from '../queue/queue.js';
@@ -183,6 +183,37 @@ describe('capture → spec → approve → implement', () => {
     const retry = await harness.request('POST', `/v1/links/${capture.body.jobId}/rerun`, { token });
     expect(retry.status).toBe(202);
     expect(getJobUnscoped(capture.body.jobId)!.state).toBe('RECEIVED');
+  });
+
+  it('analyzes a supplied transcript on the original failed social capture', async () => {
+    const { token, userId } = await harness.signup();
+    const capture = await harness.request<{ jobId: string }>('POST', '/v1/links', {
+      token,
+      body: { url: 'https://www.instagram.com/reel/UNREADABLE1/' },
+    });
+    const { jobId } = capture.body;
+    const blocked = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 403 }));
+    try {
+      await runQueue();
+    } finally {
+      blocked.mockRestore();
+    }
+    expect(getJobUnscoped(jobId)?.state).toBe('FAILED');
+
+    const sourceText = 'Create a reusable skill that writes five bullets for the weekly project review.';
+    const response = await harness.request('POST', `/v1/links/${jobId}/rerun`, {
+      token,
+      body: { sourceText },
+    });
+    expect(response.status).toBe(202);
+    await runQueue();
+
+    const job = getJobUnscoped(jobId)!;
+    expect(job.state).toBe('SPEC_READY');
+    expect(job.url).toBe('https://www.instagram.com/reel/UNREADABLE1/');
+    const folder = path.join(harness.dir, 'artifacts', userId, job.folderName!);
+    expect(fs.readFileSync(path.join(folder, ARTIFACT_FILES.source), 'utf8')).toContain('user-provided-source');
+    expect(fs.readFileSync(path.join(folder, ARTIFACT_FILES.transcriptTxt), 'utf8')).toContain(sourceText);
   });
 
   it('turns non-instructional content into a grounded application note', async () => {

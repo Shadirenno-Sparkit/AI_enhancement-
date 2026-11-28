@@ -204,15 +204,16 @@ export function updateJob(jobId: string, patch: JobUpdate): Job | null {
  * Normal state updates correctly reject backwards transitions, but that also
  * means NEEDS_INPUT/FAILED jobs cannot be rerun without this deliberate reset.
  */
-export function resetJobForRetry(jobId: string, userId: string): Job | null {
+export function resetJobForRetry(jobId: string, userId: string, sourceText?: string): Job | null {
   const result = db()
     .prepare(
       `UPDATE jobs
           SET state = 'RECEIVED', status_message = ?, failure_code = NULL,
-              required_action = NULL, updated_at = ?
+              required_action = NULL,
+              body_text = CASE WHEN input_kind = 'link' THEN ? ELSE body_text END, updated_at = ?
         WHERE job_id = ? AND user_id = ?`,
     )
-    .run('Queued to try the extraction again…', now(), jobId, userId);
+    .run('Queued to try the extraction again…', sourceText ?? null, now(), jobId, userId);
   return result.changes > 0 ? getJob(jobId, userId) : null;
 }
 

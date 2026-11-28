@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { Platform } from '@aiapp/shared';
 import { config } from '../config.js';
 import { createLogger, errorMessage } from '../util/logger.js';
+import { readWithAgentReach } from './agent-reach.js';
 import { capturePage } from './browser.js';
 
 const log = createLogger('fetch');
@@ -17,6 +18,8 @@ export interface FetchedMedia {
   durationSec?: number | null;
   /** Subtitle tracks written to disk, best-first. */
   subtitleFiles: { filePath: string; language: string; auto: boolean }[];
+  captionText?: { text: string; language: string | null } | null;
+  sourceText?: string | null;
   /** Audio-only download, present when ASR is needed. */
   audioPath?: string | null;
   /** Sampled video frames or carousel images, in order. */
@@ -81,6 +84,19 @@ export async function fetchMedia(options: FetchOptions): Promise<FetchedMedia> {
 
   const result: FetchedMedia = { subtitleFiles: [], imagePaths: [], methods: [] };
 
+  const reach = options.storageStatePath || options.cookiesFilePath
+    ? null
+    : await readWithAgentReach(options.url, 'page');
+  if (reach) {
+    return {
+      ...result,
+      title: reach.title,
+      author: reach.author,
+      sourceText: reach.text,
+      methods: [reach.method],
+    };
+  }
+
   // Step 0 — free metadata. oEmbed and OpenGraph both work without credentials
   // and give us title/description immediately.
   const meta = await fetchMetadata(options.url, options.platform);
@@ -106,6 +122,8 @@ export async function fetchMedia(options: FetchOptions): Promise<FetchedMedia> {
       result.author ??= yt.author;
       result.durationSec = yt.durationSec ?? result.durationSec;
       result.subtitleFiles.push(...yt.subtitleFiles);
+      result.captionText = yt.captionText;
+      if (yt.captionText) result.methods.push('agent-reach:youtube:subtitle');
       if (yt.audioPath) result.audioPath = yt.audioPath;
       videoPath = yt.videoPath ?? null;
       if (yt.subtitleFiles.length > 0) result.methods.push('yt-dlp:subtitles');
@@ -121,6 +139,8 @@ export async function fetchMedia(options: FetchOptions): Promise<FetchedMedia> {
       }
     }
   } else {
+    result.captionText = await readReachCaptions(options);
+    if (result.captionText) result.methods.push('agent-reach:youtube:subtitle');
     log.warn('yt-dlp is not on PATH — captions, audio and video frames are all unavailable', {
       hint: 'brew install yt-dlp ffmpeg',
     });
@@ -142,7 +162,7 @@ export async function fetchMedia(options: FetchOptions): Promise<FetchedMedia> {
   }
 
   // Take the audio off the file we already have rather than downloading twice.
-  if (options.needAudio && !result.audioPath && videoPath && result.subtitleFiles.length === 0) {
+  if (options.needAudio && !result.audioPath && videoPath && result.subtitleFiles.length === 0 && !result.captionText) {
     const audio = await extractAudio(videoPath, options.workDir);
     if (audio) {
       result.audioPath = audio;
@@ -209,6 +229,7 @@ export async function fetchMedia(options: FetchOptions): Promise<FetchedMedia> {
   if (
     !result.description &&
     !result.domText &&
+    !result.captionText &&
     result.subtitleFiles.length === 0 &&
     !result.audioPath &&
     result.imagePaths.length === 0
@@ -230,7 +251,7 @@ export async function fetchMedia(options: FetchOptions): Promise<FetchedMedia> {
  * already hold real transcript text or already have video frames to read.
  */
 function needsBrowser(result: FetchedMedia): boolean {
-  if (result.subtitleFiles.length > 0) return false;
+  if (result.subtitleFiles.length > 0 || result.captionText) return false;
   if (result.audioPath) return false;
   const haveFrames = result.imagePaths.some((p) => p.includes('/frames/'));
   return !haveFrames;
@@ -344,6 +365,7 @@ interface YtDlpResult {
   durationSec?: number | null;
   subtitleFiles: { filePath: string; language: string; auto: boolean }[];
   audioPath?: string | null;
+  captionText?: FetchedMedia['captionText'];
   /** The downloaded video, when frames are needed. Frames are sampled from this. */
   videoPath?: string | null;
   inaccessible?: boolean;
@@ -452,7 +474,11 @@ async function runYtDlp(options: FetchOptions): Promise<YtDlpResult | null> {
   // than spoken, so frames matter as much as audio. When we need frames we pull
   // the video once (capped at 720p to keep it small but still legible to OCR)
   // and derive the audio from that file, rather than downloading twice.
-  const wantAudio = options.needAudio && out.subtitleFiles.length === 0;
+  if (out.subtitleFiles.length === 0 &&
+      !/429|too many requests|not a bot|verification challenge/.test(subsResult.stderr.toLowerCase())) {
+    out.captionText = await readReachCaptions(options);
+  }
+  const wantAudio = options.needAudio && out.subtitleFiles.length === 0 && !out.captionText;
 
   if (options.needFrames) {
     const videoResult = await runCommand(
@@ -508,6 +534,12 @@ async function runYtDlp(options: FetchOptions): Promise<YtDlpResult | null> {
   }
 
   return out;
+}
+
+async function readReachCaptions(options: FetchOptions): Promise<FetchedMedia['captionText']> {
+  if (options.platform !== 'youtube' || cookieArgs(options).length > 0 || options.storageStatePath) return null;
+  const caption = await readWithAgentReach(options.url, 'caption');
+  return caption ? { text: caption.text, language: caption.language } : null;
 }
 
 /** Pulls an mp3 out of an already-downloaded video, so we never fetch twice. */

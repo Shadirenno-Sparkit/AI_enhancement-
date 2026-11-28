@@ -100,8 +100,15 @@ export async function runTranscriptWaterfall(input: {
     }
   }
 
+  // Agent Reach supplies plain subtitles without timing or a manual/auto flag.
+  const caption = input.media.captionText;
+  if (captionCues.length === 0 && caption) {
+    language = caption.language?.split('-')[0] || language;
+    for (const block of splitParagraphs(caption.text)) push(block, 'auto_caption');
+  }
+
   // ── Step 3 — audio ASR, only when no caption track produced text.
-  if (captionCues.length === 0 && input.media.audioPath) {
+  if (captionCues.length === 0 && !caption && input.media.audioPath) {
     const provider = asr();
     if (provider.live) {
       try {
@@ -157,6 +164,9 @@ export async function runTranscriptWaterfall(input: {
   }
 
   // ── Step 5 — rendered/plain page text, the last resort.
+  if (input.media.sourceText) {
+    for (const block of splitParagraphs(input.media.sourceText)) push(block, 'browser_dom');
+  }
   if (input.media.domText) {
     const text = looksLikeHtml(input.media.domText) ? htmlToText(input.media.domText) : input.media.domText;
     const meaningful = extractMeaningfulLines(text);

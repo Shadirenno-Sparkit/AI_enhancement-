@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import type { CaptureResponse, CaptureSource } from '@aiapp/shared';
 import { CAPTURE_SOURCES, extractUrl, normalizeUrl, resolvePlatform, stripUrl } from '@aiapp/shared';
+import { db } from '../../db/index.js';
 import { removeJobFolder } from '../../artifacts/fileManager.js';
 import { assertWithinDailyBudget } from '../../implementation/guardrails.js';
 import { libraryEntryFor, libraryFor, rebuildIndex } from '../../orchestrator/index-writer.js';
@@ -13,6 +14,8 @@ import { asyncHandler, currentUser, rateLimit, requireAuth } from '../middleware
 
 export const linksRouter = Router();
 linksRouter.use(requireAuth);
+
+const rerunSchema = z.object({ sourceText: z.string().trim().min(3).max(20_000).optional() });
 
 const captureSchema = z.object({
   // Not `.url()`: the share sheet often hands over "caption text… https://link",
@@ -109,10 +112,20 @@ linksRouter.post(
     const job = getJob(String(req.params['jobId']), user.userId);
     if (!job) throw notFound('No such link.');
 
+    const parsed = rerunSchema.safeParse(req.body ?? {});
+    if (!parsed.success) throw badRequest('Source text must be between 3 and 20,000 characters.');
+    const { sourceText } = parsed.data;
+    if (sourceText && (job.inputKind !== 'link' ||
+        !['FAILED', 'NEEDS_INPUT', 'NO_ACTION', 'AWAITING_PLAN', 'SPEC_READY', 'AWAITING_DECISION'].includes(job.state))) {
+      throw badRequest('Wait until this link finishes processing before adding source text.');
+    }
+
     assertWithinDailyBudget(user.userId);
-    resetJobForRetry(job.jobId, user.userId);
-    enqueue({ jobId: job.jobId, kind: 'process', payload: { force: true } });
-    audit({ userId: user.userId, jobId: job.jobId, event: 'link.rerun' });
+    db().transaction(() => {
+      resetJobForRetry(job.jobId, user.userId, sourceText);
+      enqueue({ jobId: job.jobId, kind: 'process', payload: { force: true } });
+      audit({ userId: user.userId, jobId: job.jobId, event: 'link.rerun', detail: sourceText ? 'provided_source' : undefined });
+    })();
 
     res.status(202).json({ jobId: job.jobId, state: 'RECEIVED' });
   }),
