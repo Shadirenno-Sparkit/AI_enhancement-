@@ -162,7 +162,7 @@ export function draftSkillOffline(input: {
     .map((text) => capitalise(stripAdviceFraming(text).replace(/\s+/g, ' ').trim()))
     .filter((text) => text.length > 3);
 
-  const title = (input.title?.trim() || (steps[0] ? titleFromTip(steps[0]) : 'Captured routine')).slice(0, 80);
+  const title = (input.title?.trim() || hookTitle(input.transcript) || (steps[0] ? titleFromTip(steps[0]) : 'Captured routine')).slice(0, 80);
   const name = slugifySkillName(input.hint?.name || title) || 'captured-routine';
   const task = lowerFirst(title.replace(/[.!?]+$/, ''));
 
@@ -213,6 +213,16 @@ export function toDraft(
     source: { url: provenance.url ?? null, capturedAt: provenance.capturedAt ?? null, title: provenance.title ?? null, author: provenance.author ?? null },
     transcript: provenance.transcript ?? null,
   };
+}
+
+/**
+ * Short-form posts usually open with their own title — "How I turn any reel
+ * into a skill" — which names the skill better than any single step does.
+ */
+function hookTitle(transcript: string): string | null {
+  const first = splitSentences(transcript)[0]?.text?.trim() ?? '';
+  const match = first.match(/^(?:here'?s\s+)?how\s+(?:to|i|we|you)\s+(.{8,80}?)[.!?:]*$/i);
+  return match?.[1] ? capitalise(match[1].trim()) : null;
 }
 
 function capitalise(text: string): string {

@@ -22,6 +22,8 @@ import { clearBinaryCache } from '../ingestion/fetcher.js';
 export interface Harness {
   app: Express;
   dir: string;
+  /** Base URL of the running app, for clients (like the bridge) that use fetch directly. */
+  baseUrl: string;
   request: <T = unknown>(
     method: string,
     path: string,
@@ -139,6 +141,7 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
   return {
     app,
     dir,
+    baseUrl: base,
     request,
     signup,
     async close() {
