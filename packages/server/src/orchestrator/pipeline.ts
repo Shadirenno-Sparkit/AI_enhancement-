@@ -24,7 +24,9 @@ import { runTranscriptWaterfall } from '../ingestion/transcript.js';
 import { notifySpecReady } from '../notifications/notify.js';
 import { audit } from '../repo/audit.js';
 import { cacheGet, cacheSet, getInsightSourceByJob, saveInsightSource } from '../repo/insights.js';
-import { addJobCost, getJobUnscoped, updateJob } from '../repo/jobs.js';
+import { addJobCost, addStageCost, getJobUnscoped, updateJob } from '../repo/jobs.js';
+import { asrCostUsd } from '../providers/asr.js';
+import { planSkillJob } from './skillPlan.js';
 import { createSpec } from '../repo/specs.js';
 import { getUserById, recordUsage } from '../repo/users.js';
 import { rebuildIndex } from './index-writer.js';
@@ -109,6 +111,7 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
     postDescription?: string | null;
     fetchMethods: string[];
     failureReason?: string | null;
+    failureCode?: string | null;
     needsSignIn?: boolean;
     signInHost?: string | null;
   };
@@ -152,6 +155,7 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
       storageStatePath: socialSession?.storageStatePath ?? null,
       cookiesFilePath: socialSession?.cookiesFilePath ?? null,
     }).finally(() => socialSession?.cleanup());
+    if (media.downloadMethod) addStageCost(jobId, 'download', { usd: 0, ms: media.downloadMs ?? 0, method: media.downloadMethod });
 
     updateJob(jobId, {
       state: 'FETCHED',
@@ -164,6 +168,7 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
     });
 
     // ── TRANSCRIBED ─────────────────────────────────────────────────────────
+    const transcribeStarted = Date.now();
     const transcript = media.needsSignIn
       ? {
           segments: [],
@@ -183,6 +188,21 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
 
     addJobCost(jobId, { asrSeconds: transcript.cost.asrSeconds, usd: transcript.cost.usd });
     recordUsage(job.userId, { asrSeconds: transcript.cost.asrSeconds, usd: transcript.cost.usd });
+    {
+      const speechProvider = 'asrProvider' in transcript ? (transcript.asrProvider ?? null) : null;
+      const speechUsd = speechProvider ? asrCostUsd(speechProvider, transcript.cost.asrSeconds) : 0;
+      if (speechProvider || transcript.cost.asrSeconds > 0) {
+        addStageCost(jobId, 'speech', {
+          usd: speechUsd,
+          ms: Date.now() - transcribeStarted,
+          asrSeconds: transcript.cost.asrSeconds,
+          method: speechProvider,
+        });
+      }
+      if (transcript.cost.usd - speechUsd > 0) {
+        addStageCost(jobId, 'vision', { usd: transcript.cost.usd - speechUsd, ms: 0, method: 'on-screen text' });
+      }
+    }
 
     extraction = {
       segments: transcript.segments,
@@ -195,6 +215,7 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
       postDescription: media.description,
       fetchMethods: media.methods,
       failureReason: transcript.failureReason,
+      failureCode: 'failureCode' in transcript ? (transcript.failureCode ?? null) : null,
       needsSignIn: media.needsSignIn,
       signInHost: media.signInHost,
     };
@@ -222,7 +243,7 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
     updateJob(jobId, {
       state: needsSignIn ? 'NEEDS_INPUT' : 'FAILED',
       statusMessage,
-      failureCode: needsSignIn ? 'social_auth_required' : 'extraction_failed',
+      failureCode: needsSignIn ? 'social_auth_required' : (extraction.failureCode ?? 'extraction_failed'),
       requiredAction: needsSignIn
         ? {
             kind: 'connect_social',
@@ -230,8 +251,14 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
             message: `Sign in to ${PLATFORM_LABELS[platform]} once, then this link will be retried.`,
           }
         : {
-            kind: reason.includes('not configured') ? 'configure_provider' : 'retry',
-            message: 'Fix or configure the missing extraction capability, then retry this link.',
+            kind:
+              extraction.failureCode === 'asr_setup_required' || reason.includes('not configured')
+                ? 'configure_provider'
+                : 'retry',
+            message:
+              extraction.failureCode === 'asr_setup_required'
+                ? 'This clip needs speech-to-text. Install local Whisper (free) or add an OpenAI key, then retry.'
+                : 'Fix or configure the missing extraction capability, then retry this link.',
           },
     });
     await writeTranscript(job.userId, folderName, { vtt: null, text: `(nothing extracted)\n\n${reason}` });
@@ -284,7 +311,10 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
   const context = buildLifeContext(job.userId);
   let triageResult: TriageResult | null = null;
 
-  if (cfg.enableTriage && !options.forcePlan) {
+  // RS-6: "make it a skill" already says what the user wants, so the cheap
+  // pass has nothing to decide and the auto-plan threshold does not apply.
+  const skillIntent = (getJobUnscoped(jobId) ?? job).intent === 'skill';
+  if (cfg.enableTriage && !options.forcePlan && !skillIntent) {
     triageResult = await triage({
       text: normalized.mergedText,
       contextBrief: context.brief,
@@ -293,6 +323,12 @@ export async function processJob(jobId: string, options: ProcessOptions = {}): P
 
     addJobCost(jobId, { modelTokens: triageResult.usage.modelTokens, usd: triageResult.usage.usd });
     recordUsage(job.userId, { modelTokens: triageResult.usage.modelTokens, usd: triageResult.usage.usd });
+    addStageCost(jobId, 'triage', {
+      usd: triageResult.usage.usd,
+      modelTokens: triageResult.usage.modelTokens,
+      ms: 0,
+      method: triageResult.engine,
+    });
 
     updateJob(jobId, {
       state: 'TRIAGED',
@@ -402,6 +438,11 @@ export async function planJob(
     return;
   }
 
+  if (job.intent === 'skill') {
+    await planSkillJob(job, user, source);
+    return;
+  }
+
   // Rebuild the merged text from the stored segments in the same tagged form
   // the analyzer expects.
   const mergedText = source.segments
@@ -409,6 +450,7 @@ export async function planJob(
     .join('\n');
 
   const context = buildLifeContext(job.userId);
+  const analysisStarted = Date.now();
   const analysis = await analyze({
     userId: job.userId,
     mergedText,
@@ -427,6 +469,12 @@ export async function planJob(
 
   addJobCost(jobId, { modelTokens: analysis.usage.modelTokens, usd: analysis.usage.usd });
   recordUsage(job.userId, { modelTokens: analysis.usage.modelTokens, usd: analysis.usage.usd, jobs: 1 });
+  addStageCost(jobId, 'authoring', {
+    usd: analysis.usage.usd,
+    modelTokens: analysis.usage.modelTokens,
+    ms: Date.now() - analysisStarted,
+    method: `${analysis.analyzer} analyzer`,
+  });
 
   // Now that there is a real title, give the folder a browsable name (BR-F3).
   const finalFolder = await renameJobFolder(job.userId, folderName, job.createdAt, platform, analysis.title);

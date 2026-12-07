@@ -12,9 +12,10 @@ import { digestRouter } from './api/routes/digest.js';
 import { jobsRouter } from './api/routes/jobs.js';
 import { linksRouter } from './api/routes/links.js';
 import { runsRouter, specsRouter } from './api/routes/specs.js';
+import { skillsRouter } from './api/routes/skills.js';
 import { usersRouter } from './api/routes/users.js';
 import { errorHandler, notFoundHandler, requestLogger } from './api/middleware.js';
-import { asr } from './providers/asr.js';
+import { describeAsr } from './providers/asr.js';
 import { llm } from './providers/llm.js';
 import { vision } from './providers/vision.js';
 import { queueDepth } from './queue/queue.js';
@@ -77,10 +78,14 @@ export function createApp(): Express {
    * so the UI can be honest about what will and will not happen to a link
    * rather than silently degrading (spec §6.5 "Graceful failure").
    */
-  app.get('/v1/capabilities', (_req, res) => {
+  app.get('/v1/capabilities', async (_req, res, next) => {
+    try {
     res.json({
       analysis: { provider: llm().name, live: llm().live },
-      speechToText: { provider: asr().name, live: asr().live },
+      // Resolved, not configured: with ASR_PROVIDER=auto this says which
+      // Whisper was actually found, or what to install (RS-4).
+      speechToText: await describeAsr(),
+      skillInstall: { mode: cfg.skillInstallMode, directory: cfg.skillInstallMode === 'direct' ? cfg.claudeSkillsDir : null },
       vision: { provider: vision().name, live: vision().live },
       browserAgent: cfg.enableBrowserAgent,
       socialAuth: { mode: cfg.socialAuthMode, available: cfg.socialAuthMode !== 'disabled' },
@@ -92,6 +97,9 @@ export function createApp(): Express {
         maxUsdPerUserPerDay: cfg.maxUsdPerUserPerDay,
       },
     });
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.get('/v1/metrics', (_req, res) => {
@@ -118,6 +126,7 @@ export function createApp(): Express {
   app.use('/v1/users', usersRouter);
   app.use('/v1/artifacts', artifactsRouter);
   app.use('/v1/digest', digestRouter);
+  app.use('/v1/skills', skillsRouter);
 
   // ── Static PWA ────────────────────────────────────────────────────────────
   const dist = webDistPath();

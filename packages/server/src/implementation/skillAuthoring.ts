@@ -1,7 +1,15 @@
 import { completeJson, llm } from '../providers/llm.js';
 import { extractCandidateTips, splitSentences, stripAdviceFraming, titleFromTip } from '../analysis/heuristics.js';
 import { getInsightSourceByJob } from '../repo/insights.js';
-import { MAX_BODY_LINES, MAX_DESCRIPTION_LENGTH, slugifySkillName, type SkillDraft } from './skillFormat.js';
+import {
+  MAX_BODY_LINES,
+  MAX_DESCRIPTION_LENGTH,
+  renderSkillMd,
+  skillMdHash,
+  slugifySkillName,
+  validateSkill,
+  type SkillDraft,
+} from './skillFormat.js';
 
 /**
  * Skill authoring, following Anthropic's skill-creator guidance (RS-2).
@@ -213,4 +221,45 @@ function capitalise(text: string): string {
 
 function lowerFirst(text: string): string {
   return text && !/^[A-Z]{2}/.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
+}
+
+export interface SkillPreview {
+  name: string;
+  description: string;
+  skillMd: string;
+  skillMdHash: string;
+  textOnly: boolean;
+  riskReasons: string[];
+  repairs: string[];
+}
+
+/**
+ * What a `create_skill` item will write, computed from its parameters exactly
+ * as the handler will — so the SKILL.md the review screen shows is the one an
+ * approval is bound to. Null when the body will only be authored at run time.
+ */
+export function previewSkillFromParameters(parameters: Record<string, unknown>, fallbackName = 'skill'): SkillPreview | null {
+  const text = (key: string): string => (typeof parameters[key] === 'string' ? (parameters[key] as string).trim() : '');
+  const body = text('body');
+  const description = text('description');
+  if (body.length < 120 || !description) return null;
+  const references: Record<string, string> = {};
+  const raw = parameters['references'];
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (typeof value === 'string') references[key] = value;
+    }
+  }
+  const validation = validateSkill({ name: text('name') || fallbackName, description, body, references }, { mode: 'repair' });
+  if (!validation.ok) return null;
+  const skill = validation.skill;
+  return {
+    name: skill.name,
+    description: skill.description,
+    skillMd: renderSkillMd(skill),
+    skillMdHash: skillMdHash(skill),
+    textOnly: skill.risk.textOnly,
+    riskReasons: skill.risk.reasons,
+    repairs: validation.repairs,
+  };
 }

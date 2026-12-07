@@ -32,6 +32,9 @@ export interface FetchedMedia {
   needsSignIn?: boolean;
   /** Which platform is asking, so the UI can offer the right connect button. */
   signInHost?: string | null;
+  /** Time spent in yt-dlp, and how it ran (RS-9). */
+  downloadMs?: number;
+  downloadMethod?: string | null;
 }
 
 export interface FetchOptions {
@@ -98,9 +101,15 @@ export async function fetchMedia(options: FetchOptions): Promise<FetchedMedia> {
   // Steps 1–3 — yt-dlp handles subtitles, auto-captions and audio in one tool
   // and is the cleanest reliable caption path today (spec §6.2 Step 1).
   let videoPath: string | null = null;
-  if (await hasBinary(config().ytdlpBin)) {
-    const yt = await runYtDlp(options);
-    if (yt) {
+  const tool = await resolveYtDlp();
+  if (tool) {
+    const started = Date.now();
+    const yt = await runYtDlp(options, tool);
+    result.downloadMs = Date.now() - started;
+    result.downloadMethod = yt.usedCookies ? `${tool.method}+cookies` : tool.method;
+    if (tool.method === 'uvx:yt-dlp') result.methods.push('uvx:yt-dlp');
+    if (yt.usedCookies) result.methods.push('yt-dlp:cookies');
+    {
       result.title ??= yt.title;
       result.description ??= yt.description;
       result.author ??= yt.author;
@@ -121,8 +130,8 @@ export async function fetchMedia(options: FetchOptions): Promise<FetchedMedia> {
       }
     }
   } else {
-    log.warn('yt-dlp is not on PATH — captions, audio and video frames are all unavailable', {
-      hint: 'brew install yt-dlp ffmpeg',
+    log.warn('neither yt-dlp nor uvx is on PATH — captions, audio and video frames are all unavailable', {
+      hint: 'install uv (https://docs.astral.sh/uv/) or yt-dlp, plus ffmpeg',
     });
   }
 
@@ -349,6 +358,28 @@ interface YtDlpResult {
   inaccessible?: boolean;
   inaccessibleReason?: string | null;
   needsSignIn?: boolean;
+  /** True when the result came from a cookie-backed retry. */
+  usedCookies?: boolean;
+}
+
+/** How yt-dlp is invoked: directly, or through uv without a global install (RS-5). */
+export interface YtDlpTool {
+  bin: string;
+  /** Arguments that come before yt-dlp's own, e.g. `yt-dlp` for `uvx yt-dlp`. */
+  prefixArgs: string[];
+  method: 'yt-dlp' | 'uvx:yt-dlp';
+}
+
+/**
+ * `yt-dlp` when it is on PATH, otherwise `uvx yt-dlp` with identical
+ * arguments. uv fetches and caches yt-dlp on first use, so a machine with only
+ * uv installed can still download captions and media with no other setup.
+ */
+export async function resolveYtDlp(): Promise<YtDlpTool | null> {
+  const cfg = config();
+  if (await hasBinary(cfg.ytdlpBin)) return { bin: cfg.ytdlpBin, prefixArgs: [], method: 'yt-dlp' };
+  if (await hasBinary(cfg.uvxBin)) return { bin: cfg.uvxBin, prefixArgs: ['yt-dlp'], method: 'uvx:yt-dlp' };
+  return null;
 }
 
 /**
@@ -358,23 +389,53 @@ interface YtDlpResult {
  * for that platform this is the difference between the whole pipeline working
  * and returning "nothing to act on".
  */
-function cookieArgs(options: FetchOptions): string[] {
+function operatorCookieArgs(): string[] {
   const cfg = config();
-  if (options.cookiesFilePath) return ['--cookies', options.cookiesFilePath];
   if (cfg.ytdlpCookiesFile) return ['--cookies', cfg.ytdlpCookiesFile];
   if (cfg.ytdlpCookiesFromBrowser) return ['--cookies-from-browser', cfg.ytdlpCookiesFromBrowser];
   return [];
 }
 
-async function runYtDlp(options: FetchOptions): Promise<YtDlpResult | null> {
-  const cfg = config();
+/** Nothing worth transcribing or reading came back. */
+function emptyMedia(result: YtDlpResult): boolean {
+  return result.subtitleFiles.length === 0 && !result.audioPath && !result.videoPath;
+}
+
+/**
+ * Runs yt-dlp, signed out first (RS-5).
+ *
+ * A user who connected this platform has a per-user session; that is used
+ * directly, since they asked for it. Otherwise the request goes out signed out,
+ * exactly as the reel this feature comes from does it, and operator cookies
+ * (YTDLP_COOKIES_FILE / YTDLP_COOKIES_FROM_BROWSER) are only spent when the
+ * platform answers with a login wall or empty media.
+ */
+async function runYtDlp(options: FetchOptions, tool: YtDlpTool): Promise<YtDlpResult> {
+  if (options.cookiesFilePath) {
+    return { ...(await runYtDlpOnce(options, tool, ['--cookies', options.cookiesFilePath])), usedCookies: true };
+  }
+
+  const signedOut = await runYtDlpOnce(options, tool, []);
+  const fallback = operatorCookieArgs();
+  if (fallback.length === 0 || (!signedOut.needsSignIn && !emptyMedia(signedOut))) return signedOut;
+
+  log.info('signed-out fetch hit a login wall or empty media; retrying with the configured session', {
+    platform: options.platform,
+  });
+  const withCookies = await runYtDlpOnce(options, tool, fallback);
+  if (!emptyMedia(withCookies) || (signedOut.needsSignIn && !withCookies.needsSignIn)) {
+    return { ...withCookies, usedCookies: true };
+  }
+  return signedOut;
+}
+
+async function runYtDlpOnce(options: FetchOptions, tool: YtDlpTool, cookies: string[]): Promise<YtDlpResult> {
   const out: YtDlpResult = { subtitleFiles: [] };
-  const cookies = cookieArgs(options);
+  const ytdlp = (args: string[]) => runCommand(tool.bin, [...tool.prefixArgs, ...args], YTDLP_TIMEOUT_MS);
 
   // Pass 1 — metadata plus subtitle tracks, no media download. This is the
   // cheap, high-fidelity path that succeeds for most YouTube links.
-  const subsResult = await runCommand(
-    cfg.ytdlpBin,
+  const subsResult = await ytdlp(
     [
       '--skip-download',
       '--write-subs',
@@ -392,7 +453,6 @@ async function runYtDlp(options: FetchOptions): Promise<YtDlpResult | null> {
       path.join(options.workDir, 'media.%(ext)s'),
       options.url,
     ],
-    YTDLP_TIMEOUT_MS,
   );
 
   if (subsResult.code !== 0) {
@@ -455,8 +515,7 @@ async function runYtDlp(options: FetchOptions): Promise<YtDlpResult | null> {
   const wantAudio = options.needAudio && out.subtitleFiles.length === 0;
 
   if (options.needFrames) {
-    const videoResult = await runCommand(
-      cfg.ytdlpBin,
+    const videoResult = await ytdlp(
       [
         '-f',
         'bestvideo[height<=720]+bestaudio/best[height<=720]/best',
@@ -470,7 +529,6 @@ async function runYtDlp(options: FetchOptions): Promise<YtDlpResult | null> {
         path.join(options.workDir, 'video.%(ext)s'),
         options.url,
       ],
-      YTDLP_TIMEOUT_MS,
     );
     if (videoResult.code === 0) {
       const after = await fs.readdir(options.workDir).catch(() => [] as string[]);
@@ -482,14 +540,14 @@ async function runYtDlp(options: FetchOptions): Promise<YtDlpResult | null> {
   }
 
   if (wantAudio && !out.videoPath) {
-    const audioResult = await runCommand(
-      cfg.ytdlpBin,
+    // `-x` converts to mp3 and needs ffmpeg. Without it, take the audio stream
+    // as the platform serves it (usually m4a), which OpenAI ASR accepts as-is.
+    const convert = (await hasBinary(config().ffmpegBin)) ? ['-x', '--audio-format', 'mp3'] : [];
+    const audioResult = await ytdlp(
       [
         '-f',
-        'bestaudio/best',
-        '-x',
-        '--audio-format',
-        'mp3',
+        convert.length ? 'bestaudio/best' : 'bestaudio[ext=m4a]/bestaudio/best',
+        ...convert,
         '--no-warnings',
         '--no-playlist',
         '--ignore-config',
@@ -498,7 +556,6 @@ async function runYtDlp(options: FetchOptions): Promise<YtDlpResult | null> {
         path.join(options.workDir, 'audio.%(ext)s'),
         options.url,
       ],
-      YTDLP_TIMEOUT_MS,
     );
     if (audioResult.code === 0) {
       const after = await fs.readdir(options.workDir).catch(() => [] as string[]);

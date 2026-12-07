@@ -1,6 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import type { DecisionResponse } from '@aiapp/shared';
+import type { DecisionResponse, SpecItem } from '@aiapp/shared';
+import { config } from '../../config.js';
+import { previewSkillFromParameters } from '../../implementation/skillAuthoring.js';
+import { listSkillRecords, preapproveSkill } from '../../repo/skills.js';
 import { DECISION_CHOICES } from '@aiapp/shared';
 import { writeDecisions, writePlan } from '../../artifacts/fileManager.js';
 import { evaluateAutonomy } from '../../implementation/guardrails.js';
@@ -64,6 +67,7 @@ specsRouter.get(
             })),
           autonomy: evaluateAutonomy(user, item, false),
           affinity: stats[item.type] ?? null,
+          skill: item.type === 'create_skill' ? skillInfo(user.userId, item) : null,
         })),
       },
       job,
@@ -229,6 +233,16 @@ specsRouter.post(
       });
     }
 
+    // Approving a create_skill item with its SKILL.md on screen is also the
+    // approval to install exactly that SKILL.md (RS-6). Bound to its hash, so a
+    // run that ends up writing something different has to ask again.
+    for (const entry of chosen) {
+      const item = known.get(entry.itemId)!;
+      if (entry.decision !== 'approve' || item.type !== 'create_skill') continue;
+      const preview = previewSkillFromParameters({ ...item.parameters, ...(entry.edits ?? {}) }, item.title);
+      if (preview) preapproveSkill(user.userId, preview.name, preview.skillMdHash, { jobId: spec.jobId, itemId: item.itemId });
+    }
+
     const decisions = listDecisions(spec.specId);
     await writeDecisions(user.userId, jobFolderName(spec.jobId, user.userId), spec, decisions).catch(() => undefined);
     await writePlan(user.userId, jobFolderName(spec.jobId, user.userId), spec, decisions).catch(() => undefined);
@@ -269,6 +283,21 @@ specsRouter.post(
     res.status(202).json(body);
   }),
 );
+
+/**
+ * What the review screen needs for a skill item: the SKILL.md that will be
+ * written (when already authored), its safety class, and — once the run has
+ * written it — the install record with per-device status.
+ */
+function skillInfo(userId: string, item: SpecItem) {
+  const preview = previewSkillFromParameters(item.parameters, item.title);
+  const records = listSkillRecords(userId);
+  const record =
+    records.find((candidate) => candidate.itemId === item.itemId && candidate.contentHash) ??
+    (preview ? records.find((candidate) => candidate.name === preview.name && candidate.contentHash) : undefined) ??
+    null;
+  return { preview, record, installMode: config().skillInstallMode };
+}
 
 function jobFolderName(jobId: string, userId: string): string {
   return getJob(jobId, userId)?.folderName ?? '';

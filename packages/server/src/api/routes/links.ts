@@ -1,8 +1,9 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import type { CaptureResponse, CaptureSource } from '@aiapp/shared';
-import { CAPTURE_SOURCES, extractUrl, normalizeUrl, resolvePlatform, stripUrl } from '@aiapp/shared';
+import { CAPTURE_INTENTS, CAPTURE_SOURCES, extractUrl, normalizeUrl, resolvePlatform, stripUrl } from '@aiapp/shared';
 import { removeJobFolder } from '../../artifacts/fileManager.js';
+import { upgradeToSkill } from './captures.js';
 import { assertWithinDailyBudget } from '../../implementation/guardrails.js';
 import { libraryEntryFor, libraryFor, rebuildIndex } from '../../orchestrator/index-writer.js';
 import { enqueue } from '../../queue/queue.js';
@@ -22,6 +23,7 @@ const captureSchema = z.object({
   note: z.string().max(1000).optional(),
   captureSource: z.enum(CAPTURE_SOURCES).optional(),
   clientRef: z.string().max(120).optional(),
+  intent: z.enum(CAPTURE_INTENTS).optional(),
 });
 
 /**
@@ -65,6 +67,7 @@ linksRouter.post(
       sharedText,
       note: parsed.data.note ?? null,
       captureSource,
+      intent: parsed.data.intent ?? 'default',
     });
 
     if (!deduped) {
@@ -72,7 +75,8 @@ linksRouter.post(
       audit({ userId: user.userId, jobId: job.jobId, event: 'link.captured', detail: `${platform} · ${captureSource}` });
     }
 
-    const body: CaptureResponse = { jobId: job.jobId, state: job.state, deduped };
+    const state = deduped ? upgradeToSkill(job, user.userId, parsed.data.intent ?? 'default') : job.state;
+    const body: CaptureResponse = { jobId: job.jobId, state, deduped };
     res.status(deduped ? 200 : 202).json(body);
   }),
 );

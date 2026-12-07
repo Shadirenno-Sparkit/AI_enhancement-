@@ -2,15 +2,15 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { Router } from 'express';
 import { z } from 'zod';
-import type { CaptureResponse, InputKind } from '@aiapp/shared';
-import { CAPTURE_SOURCES, INPUT_KINDS, extractUrl, normalizeUrl, resolvePlatform, stripUrl } from '@aiapp/shared';
+import type { CaptureIntent, CaptureResponse, InputKind, Job } from '@aiapp/shared';
+import { CAPTURE_INTENTS, CAPTURE_SOURCES, INPUT_KINDS, TERMINAL_JOB_STATES, extractUrl, normalizeUrl, resolvePlatform, stripUrl } from '@aiapp/shared';
 import { config } from '../../config.js';
 import { assertWithinDailyBudget } from '../../implementation/guardrails.js';
-import { asr } from '../../providers/asr.js';
+import { resolveAsr } from '../../providers/asr.js';
 import { vision } from '../../providers/vision.js';
 import { enqueue } from '../../queue/queue.js';
 import { audit } from '../../repo/audit.js';
-import { createOrGetJob } from '../../repo/jobs.js';
+import { createOrGetJob, resetJobForRetry, setJobIntent } from '../../repo/jobs.js';
 import { badRequest } from '../../util/errors.js';
 import { sha256 } from '../../util/ids.js';
 import { createLogger, errorMessage } from '../../util/logger.js';
@@ -53,6 +53,7 @@ const captureSchema = z
     note: z.string().max(1000).optional(),
     captureSource: z.enum(CAPTURE_SOURCES).optional(),
     clientRef: z.string().max(120).optional(),
+    intent: z.enum(CAPTURE_INTENTS).optional(),
   })
   .refine((body) => body.url || body.text || body.media, {
     message: 'A capture needs a link, some text, or a recording.',
@@ -83,6 +84,7 @@ capturesRouter.post(
 
     const { kind } = parsed.data;
     const captureSource = parsed.data.captureSource ?? 'api';
+    const intent = parsed.data.intent ?? 'default';
 
     // ── link ────────────────────────────────────────────────────────────────
     if (kind === 'link') {
@@ -104,13 +106,15 @@ capturesRouter.post(
         note: parsed.data.note ?? null,
         captureSource,
         inputKind: 'link',
+        intent,
       });
 
       if (!deduped) {
         enqueue({ jobId: job.jobId, kind: 'process' });
-        audit({ userId: user.userId, jobId: job.jobId, event: 'capture.link', detail: captureSource });
+        audit({ userId: user.userId, jobId: job.jobId, event: 'capture.link', detail: `${captureSource} · ${intent}` });
       }
-      const body: CaptureResponse = { jobId: job.jobId, state: job.state, deduped };
+      const state = deduped ? upgradeToSkill(job, user.userId, intent) : job.state;
+      const body: CaptureResponse = { jobId: job.jobId, state, deduped };
       res.status(deduped ? 200 : 202).json(body);
       return;
     }
@@ -161,6 +165,7 @@ capturesRouter.post(
       captureSource,
       inputKind: kind,
       bodyText,
+      intent,
     });
 
     if (!deduped) {
@@ -173,11 +178,29 @@ capturesRouter.post(
       });
     }
 
-    const body: CaptureResponse = { jobId: job.jobId, state: job.state, deduped };
+    const state = deduped ? upgradeToSkill(job, user.userId, intent) : job.state;
+    const body: CaptureResponse = { jobId: job.jobId, state, deduped };
     res.status(deduped ? 200 : 202).json(body);
     void title;
   }),
 );
+
+/**
+ * Re-sharing something already captured, this time with "make it a skill",
+ * switches the existing capture to the skill path rather than ignoring the
+ * request. Extraction is cached per user, so this re-pays nothing but the
+ * authoring. A capture still mid-pipeline is left alone; it will finish first.
+ */
+export function upgradeToSkill(job: Job, userId: string, intent: CaptureIntent): Job['state'] {
+  if (intent !== 'skill' || job.intent === 'skill') return job.state;
+  const settled = (TERMINAL_JOB_STATES as readonly string[]).includes(job.state) || ['SPEC_READY', 'AWAITING_PLAN'].includes(job.state);
+  if (!settled) return job.state;
+  setJobIntent(job.jobId, userId, 'skill');
+  resetJobForRetry(job.jobId, userId);
+  enqueue({ jobId: job.jobId, kind: 'process' });
+  audit({ userId, jobId: job.jobId, event: 'capture.upgraded_to_skill' });
+  return 'RECEIVED';
+}
 
 /** Accepts both a bare base64 string and a `data:` URL from a browser FileReader. */
 function decodeMedia(data: string): Buffer | null {
@@ -213,7 +236,7 @@ async function extractFromMedia(input: {
     await fs.writeFile(file, input.bytes);
 
     if (input.kind === 'voice') {
-      const result = await asr().transcribe(file);
+      const result = await (await resolveAsr()).transcribe(file);
       return result?.text?.trim() || null;
     }
 

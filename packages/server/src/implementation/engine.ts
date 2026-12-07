@@ -143,7 +143,7 @@ export async function executeRun(runId: string): Promise<void> {
       const latest = getRunUnscoped(runId)!;
       await writeDecisions(user.userId, job.folderName, spec, decisions);
       await writePlan(user.userId, job.folderName, spec, decisions);
-      await writeRunLog(user.userId, job.folderName, latest, spec.items);
+      await writeRunLog(user.userId, job.folderName, latest, spec.items, getJobUnscoped(job.jobId)?.stageCosts ?? null);
     } catch (err) {
       log.error('could not write run artifacts', { runId, error: errorMessage(err) });
     }
