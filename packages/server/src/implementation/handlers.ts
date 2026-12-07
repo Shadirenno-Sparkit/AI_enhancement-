@@ -8,6 +8,11 @@ import { getConnector } from '../repo/connectors.js';
 import { createScheduledTask, deleteScheduledTasksForItem } from '../repo/schedules.js';
 import { llm } from '../providers/llm.js';
 import { createLogger, errorMessage } from '../util/logger.js';
+import { addStageCost } from '../repo/jobs.js';
+import { authorSkill, toDraft, transcriptForJob } from './skillAuthoring.js';
+import { persistSkill } from './skillPersist.js';
+import { requestUninstall } from './skillInstall.js';
+import { restoreSkill } from './skillFormat.js';
 import { isAllowedDownloadUrl, isForbiddenCommand, type ItemSandbox } from './guardrails.js';
 import { nextRunFor } from './cron.js';
 import { automationWorkflow, createProject } from './automation.js';
@@ -47,7 +52,6 @@ export interface HandlerOutcome {
 type Handler = (ctx: HandlerContext) => Promise<HandlerOutcome>;
 
 /** Files the engine maintains inside a user's artifact root. */
-const SKILLS_DIR = '_skills';
 const INSTRUCTIONS_FILE = '_instructions.md';
 const SETTINGS_FILE = '_settings.md';
 
@@ -87,67 +91,75 @@ async function authorContent(item: SpecItem, instruction: string): Promise<strin
 
 // ─── create_skill ────────────────────────────────────────────────────────────
 
+/**
+ * Writes a Claude Code skill folder (RS-1) through the single skill writer.
+ *
+ * When the analyzer's draft is thin, the body is authored from the capture's
+ * transcript under the skill-creator rules (RS-2) — with the model when one is
+ * configured, otherwise from the source's own sentences. Items produced by the
+ * one-tap skill path arrive already authored and are written as approved.
+ */
 const createSkill: Handler = async (ctx) => {
   ctx.sandbox.require('skills:write');
   ctx.sandbox.require('artifacts:write');
 
-  const name = sanitizeFilename(
-    str(ctx.item.parameters, 'name') ??
-      ctx.item.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''),
-  ).replace(/\.md$/, '');
-  const description = str(ctx.item.parameters, 'description') ?? ctx.item.title;
+  const parameters = ctx.item.parameters;
+  let name = str(parameters, 'name') ?? ctx.item.title;
+  let description = str(parameters, 'description');
+  let body = str(parameters, 'body');
+  let references = recordOfStrings(parameters['references']);
+  const transcript = transcriptForJob(ctx.job.jobId);
 
-  let body = str(ctx.item.parameters, 'body');
-  if (!body || body.length < 120) {
-    body =
-      (await authorContent(
-        ctx.item,
-        'Write the full markdown body of a reusable skill that carries out this item. ' +
-          'Include a short "What this does" section, numbered steps, and a note on when to use it.',
-      )) ?? body;
+  if (!body || body.length < 120 || !description) {
+    const authored = await authorSkill({
+      transcript: transcript ?? `${ctx.item.title}\n${ctx.item.why}\n${ctx.item.proposedMethod}`,
+      title: ctx.job.title ?? ctx.item.title,
+      url: ctx.job.url,
+      hint: { name, description: description ?? undefined, body: body ?? undefined },
+    });
+    if (!body || body.length < 120) {
+      body = authored.skill.body;
+      references = { ...authored.skill.references, ...references };
+      if (authored.engine === 'model') name = authored.skill.name;
+    }
+    description ??= authored.skill.description;
+    if (authored.usage.usd > 0) addStageCost(ctx.job.jobId, 'authoring', { usd: authored.usage.usd, modelTokens: authored.usage.modelTokens });
   }
 
-  const content = [
-    '---',
-    `name: ${name}`,
-    `description: ${description.replace(/\n/g, ' ')}`,
-    `source: ${ctx.job.url}`,
-    `created: ${new Date().toISOString()}`,
-    '---',
-    '',
-    body ?? `# ${ctx.item.title}\n\n${ctx.item.why}\n\n${ctx.item.proposedMethod}`,
-  ].join('\n');
+  const outcome = await persistSkill(
+    ctx,
+    toDraft(
+      { name, description, body, references },
+      { url: ctx.job.url, capturedAt: ctx.job.createdAt, title: ctx.job.title, transcript },
+    ),
+  );
 
-  if (ctx.dryRun) {
-    ctx.record('would create skill', `${name}.md (${content.length} bytes)`, 'skills:write', true);
+  if (!outcome.ok) {
     return {
-      status: 'dry_run',
-      summary: `Would create the skill “${name}” (${content.length} bytes) in your skills folder.`,
-      actions: [`Preview: create skill '${name}'`],
+      status: 'not_possible',
+      summary: outcome.summary,
+      actions: outcome.actions,
       artifacts: [],
-      reversible: true,
+      reversible: false,
     };
   }
-
-  // Written twice on purpose: into this link's folder as a record of what the
-  // run produced, and into the shared _skills/ folder where it is actually usable.
-  const artifactPath = await writeItemArtifact(ctx.user.userId, ctx.folderName, `${name}.md`, content);
-
-  const skillsRoot = path.join(path.dirname(jobFolder(ctx.user.userId, ctx.folderName)), SKILLS_DIR);
-  await fs.mkdir(skillsRoot, { recursive: true });
-  const skillPath = path.join(skillsRoot, `${name}.md`);
-  await fs.writeFile(skillPath, content, 'utf8');
-
-  ctx.record('created skill', `${SKILLS_DIR}/${name}.md`, 'skills:write', true);
   return {
-    status: 'done',
-    summary: `Created the reusable skill “${name}”. Drop \`_skills/${name}.md\` into Claude Code (or your assistant’s skills folder) to use it.`,
-    actions: [`Created skill '${name}'`, `Filed a copy at ${artifactPath}`],
-    artifacts: [artifactPath, `${SKILLS_DIR}/${name}.md`],
-    reversible: true,
-    undo: [{ kind: 'delete_file', target: skillPath }],
+    status: ctx.dryRun ? 'dry_run' : 'done',
+    summary: outcome.summary,
+    actions: outcome.actions,
+    artifacts: outcome.artifacts,
+    reversible: !ctx.dryRun,
+    undo: ctx.dryRun ? null : outcome.undo,
+    needsInput: outcome.needsInput,
   };
 };
+
+function recordOfStrings(value: unknown): Record<string, string> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+  );
+}
 
 // ─── set_instruction ─────────────────────────────────────────────────────────
 
@@ -588,12 +600,29 @@ export const HANDLERS: Record<SpecItem['type'], Handler> = {
   financial_review: financialReview,
 };
 
-/** Replays an item's recorded undo steps (BR-I6). */
-export async function undoItem(undo: NonNullable<ItemResult['undo']>): Promise<string[]> {
+/**
+ * Replays an item's recorded undo steps (BR-I6).
+ *
+ * `ownerId` is the user the run belongs to; steps that name a user (skill
+ * uninstalls) are only honoured for that user.
+ */
+export async function undoItem(undo: NonNullable<ItemResult['undo']>, ownerId?: string): Promise<string[]> {
   const done: string[] = [];
+  const insideArtifacts = (target: string): boolean =>
+    path.resolve(target).startsWith(path.resolve(config().artifactRoot) + path.sep);
   for (const step of undo) {
     try {
-      if (step.kind === 'delete_file') {
+      if (step.kind === 'uninstall_skill') {
+        const [userId, name] = step.target.split('::');
+        if (!userId || !name || (ownerId && userId !== ownerId)) continue;
+        const note = await requestUninstall(userId, name);
+        if (note) done.push(note);
+      } else if (step.kind === 'restore_skill') {
+        const [dir, backup] = step.target.split('::');
+        if (!dir || !insideArtifacts(dir) || (backup && !insideArtifacts(backup))) continue;
+        await restoreSkill(path.resolve(dir), backup ? path.resolve(backup) : null);
+        done.push(backup ? `Restored the previous version of ${path.basename(dir)}` : `Removed the skill ${path.basename(dir)}`);
+      } else if (step.kind === 'delete_file') {
         // Only ever inside the configured artifact root.
         const resolved = path.resolve(step.target);
         if (!resolved.startsWith(path.resolve(config().artifactRoot) + path.sep)) continue;

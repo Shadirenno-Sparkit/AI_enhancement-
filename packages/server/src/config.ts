@@ -107,7 +107,15 @@ export interface Config {
   assemblyAiApiKey: string;
   deepgramApiKey: string;
   whisperBin: string;
+  /** True when WHISPER_BIN was set explicitly, so ASR auto-detection tries it first. */
+  whisperBinExplicit: boolean;
   whisperModel: string;
+  /** `uvx` (from uv) — runs yt-dlp and openai-whisper without a global install. */
+  uvxBin: string;
+  /** Where Claude Code loads personal skills from. RS-3. */
+  claudeSkillsDir: string;
+  /** bridge | direct | off — who installs approved skills into claudeSkillsDir. RS-3. */
+  skillInstallMode: 'bridge' | 'direct' | 'off';
   visionProvider: string;
   tesseractBin: string;
   /** 'auto' | 'claude' | 'openai' | 'offline'. */
@@ -190,14 +198,20 @@ export function loadConfig(): Config {
     openaiBaseUrl: str('OPENAI_BASE_URL', 'https://api.openai.com/v1'),
     openaiInputUsdPerMTok: num('OPENAI_INPUT_USD_PER_MTOK', 2.5),
     openaiOutputUsdPerMTok: num('OPENAI_OUTPUT_USD_PER_MTOK', 10),
-    // If a model key is present, make the media path useful by default too.
-    // Explicit provider settings still override this for local/third-party ASR.
-    asrProvider: str('ASR_PROVIDER', 'openai'),
+    // `auto` (RS-4): OpenAI when a key is set, otherwise a local Whisper CLI
+    // if one is installed, otherwise a typed setup failure. Free by default.
+    asrProvider: str('ASR_PROVIDER', 'auto'),
     openaiApiKey: str('OPENAI_API_KEY', ''),
     assemblyAiApiKey: str('ASSEMBLYAI_API_KEY', ''),
     deepgramApiKey: str('DEEPGRAM_API_KEY', ''),
     whisperBin: str('WHISPER_BIN', 'whisper'),
-    whisperModel: str('WHISPER_MODEL', 'large-v3'),
+    whisperBinExplicit: Boolean(process.env['WHISPER_BIN']),
+    // `small` transcribes a one-minute reel in seconds on a laptop CPU; the
+    // old `large-v3` default took minutes and a multi-GB download.
+    whisperModel: str('WHISPER_MODEL', 'small'),
+    uvxBin: str('UVX_BIN', 'uvx'),
+    claudeSkillsDir: resolvePath(str('CLAUDE_SKILLS_DIR', '~/.claude/skills')),
+    skillInstallMode: skillInstallMode(str('SKILL_INSTALL_MODE', 'bridge')),
     visionProvider: str('VISION_PROVIDER', 'openai'),
     tesseractBin: str('TESSERACT_BIN', 'tesseract'),
     ytdlpBin: str('YTDLP_BIN', 'yt-dlp'),
@@ -226,6 +240,10 @@ export function loadConfig(): Config {
     vapidPrivateKey: str('VAPID_PRIVATE_KEY', ''),
     quietHours: { start: num('QUIET_HOURS_START', 22), end: num('QUIET_HOURS_END', 7) },
   };
+}
+
+function skillInstallMode(value: string): Config['skillInstallMode'] {
+  return value === 'direct' || value === 'off' ? value : 'bridge';
 }
 
 let cached: Config | null = null;

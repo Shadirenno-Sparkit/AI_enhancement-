@@ -4,6 +4,7 @@ import { Router, type Response } from 'express';
 import { INDEX_FILE, ROOT_FOLDER_NAME } from '@aiapp/shared';
 import { jobFolder, listFolderFiles, userRoot } from '../../artifacts/fileManager.js';
 import { rebuildIndex } from '../../orchestrator/index-writer.js';
+import { listSkills, readSkillFiles, skillsRootFor } from '../../implementation/skillFormat.js';
 import { getJob, listJobs } from '../../repo/jobs.js';
 import { badRequest, notFound } from '../../util/errors.js';
 import { buildZip, type ZipEntry } from '../../util/zip.js';
@@ -107,9 +108,14 @@ artifactsRouter.get(
     for (const shared of ['_instructions.md', '_settings.md']) {
       await addFile(path.join(root, shared), path.posix.join(ROOT_FOLDER_NAME, shared));
     }
-    const skillsDir = path.join(root, '_skills');
-    for (const skill of await fs.readdir(skillsDir).catch(() => [] as string[])) {
-      await addFile(path.join(skillsDir, skill), path.posix.join(ROOT_FOLDER_NAME, '_skills', skill));
+    // Skills are folders (<name>/SKILL.md plus references/), ready to drop
+    // into ~/.claude/skills. Run the legacy migration first so an old flat
+    // layout exports in the current format.
+    const skillsDir = skillsRootFor(user.userId);
+    for (const skill of await listSkills(skillsDir)) {
+      for (const file of (await readSkillFiles(skillsDir, skill.name)) ?? []) {
+        await addFile(path.join(skillsDir, skill.name, file.path), path.posix.join(ROOT_FOLDER_NAME, '_skills', skill.name, file.path));
+      }
     }
 
     for (const job of listJobs(user.userId, 5000)) {

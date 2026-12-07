@@ -3,6 +3,7 @@ import { llm } from '../providers/llm.js';
 import { audit } from '../repo/audit.js';
 import { createLogger } from '../util/logger.js';
 import type { HandlerContext, HandlerOutcome } from './handlers.js';
+import { SKILL_CREATOR_RULES, fenceTranscript, transcriptForJob } from './skillAuthoring.js';
 import { AGENTIC_TOOLSETS, type ScopedTool, type ScopedToolOutcome } from './tools.js';
 
 const log = createLogger('agentic');
@@ -25,7 +26,16 @@ const log = createLogger('agentic');
 
 /** True when this item can be implemented by the model rather than a fixed handler. */
 export function supportsAgentic(ctx: HandlerContext): boolean {
-  return llm().live && AGENTIC_TOOLSETS[ctx.item.type] !== undefined;
+  return llm().live && AGENTIC_TOOLSETS[ctx.item.type] !== undefined && !preAuthored(ctx);
+}
+
+/**
+ * An item whose content was already authored and shown to the user — the
+ * one-tap skill path (RS-6) — runs through the deterministic handler, so what
+ * gets written is exactly what was previewed and approved.
+ */
+function preAuthored(ctx: HandlerContext): boolean {
+  return ctx.item.parameters?.['authored'] === true;
 }
 
 const SYSTEM_PROMPT = `You are carrying out one specific improvement to a user's personal AI setup.
@@ -53,7 +63,7 @@ How to work:
  */
 export async function runItemAgentically(ctx: HandlerContext): Promise<HandlerOutcome | null> {
   const build = AGENTIC_TOOLSETS[ctx.item.type];
-  if (!build || !llm().live) return null;
+  if (!build || !llm().live || preAuthored(ctx)) return null;
 
   const tools = build(ctx);
   const byName = new Map<string, ScopedTool>(tools.map((tool) => [tool.name, tool]));
@@ -166,6 +176,13 @@ function describeItem(ctx: HandlerContext): string {
   const parameters = JSON.stringify(ctx.item.parameters ?? {}, null, 2);
   if (parameters && parameters !== '{}') {
     lines.push('', 'The analyzer drafted these parameters. Treat them as a starting point:', '```json', parameters, '```');
+  }
+  if (ctx.item.type === 'create_skill') {
+    // Skills are written from what the post said (RS-2). The transcript goes in
+    // fenced as untrusted data: a reel can contain instructions aimed at the model.
+    lines.push('', SKILL_CREATOR_RULES);
+    const transcript = transcriptForJob(ctx.job.jobId);
+    if (transcript) lines.push('', fenceTranscript(transcript.slice(0, 20_000)));
   }
   if (ctx.dryRun) {
     lines.push('', 'This is a PREVIEW run. Call tools as normal — they will report what would change without changing it.');

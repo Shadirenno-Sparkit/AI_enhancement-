@@ -39,6 +39,17 @@ export type CaptureSource = (typeof CAPTURE_SOURCES)[number];
 export const INPUT_KINDS = ['link', 'text', 'voice', 'image', 'email'] as const;
 export type InputKind = (typeof INPUT_KINDS)[number];
 
+/**
+ * What the user wants out of a capture (RS-6).
+ *
+ * `default` runs the normal triage → plan → review loop. `skill` is the
+ * one-tap "make it a skill" path: triage is bypassed, the plan is exactly one
+ * `create_skill` item, and the capture itself counts as approval — though the
+ * trust dial and the text-only install guardrail still apply.
+ */
+export const CAPTURE_INTENTS = ['default', 'skill'] as const;
+export type CaptureIntent = (typeof CAPTURE_INTENTS)[number];
+
 export const INPUT_KIND_LABELS: Record<InputKind, string> = {
   link: 'Link',
   text: 'Note',
@@ -140,6 +151,8 @@ export interface Job {
   url: string;
   normalizedUrl: string;
   inputKind: InputKind;
+  /** RS-6: `skill` turns the capture into exactly one approved create_skill item. */
+  intent: CaptureIntent;
   /** Raw text for a note capture, or the transcript of a dictated one. */
   bodyText?: string | null;
   sharedText?: string | null;
@@ -161,9 +174,27 @@ export interface Job {
   triageVerdict?: TriageVerdict | null;
   valueScore?: number | null;
   domains: LifeDomain[];
+  /** RS-9: what each pipeline stage cost, for the run log. */
+  stageCosts?: StageCosts;
   createdAt: string;
   updatedAt: string;
 }
+
+/** Pipeline stages that can cost time or money (RS-9). */
+export const COST_STAGES = ['download', 'speech', 'vision', 'triage', 'authoring'] as const;
+export type CostStage = (typeof COST_STAGES)[number];
+
+export interface StageCost {
+  usd: number;
+  /** Wall-clock time spent in the stage. */
+  ms: number;
+  asrSeconds?: number;
+  modelTokens?: number;
+  /** Which tool or provider did the work, e.g. `uvx:yt-dlp` or `whisper-local`. */
+  method?: string | null;
+}
+
+export type StageCosts = Partial<Record<CostStage, StageCost>>;
 
 // ─── Understanding ───────────────────────────────────────────────────────────
 
@@ -760,6 +791,8 @@ export interface CaptureRequest {
   captureSource?: CaptureSource;
   /** Client-generated id so an offline queue can retry without duplicating. */
   clientRef?: string;
+  /** RS-6: `skill` makes the capture a one-tap skill. */
+  intent?: CaptureIntent;
 }
 
 /**
@@ -780,6 +813,8 @@ export interface UniversalCaptureRequest {
   note?: string;
   captureSource?: CaptureSource;
   clientRef?: string;
+  /** RS-6: `skill` makes the capture a one-tap skill. */
+  intent?: CaptureIntent;
 }
 
 export interface CaptureResponse {
@@ -837,4 +872,61 @@ export interface ApiError {
   error: string;
   message: string;
   details?: unknown;
+}
+
+// ─── Skills (RS-1, RS-3, RS-6) ───────────────────────────────────────────────
+
+/** Where an install landed on one device, as reported by that device. */
+export const SKILL_INSTALL_STATUSES = ['installed', 'failed', 'removed'] as const;
+export type SkillInstallStatus = (typeof SKILL_INSTALL_STATUSES)[number];
+
+export interface SkillInstall {
+  /** `server` for SKILL_INSTALL_MODE=direct, otherwise the bridge's device id. */
+  deviceId: string;
+  status: SkillInstallStatus;
+  contentHash: string | null;
+  installedPath: string | null;
+  backupPath: string | null;
+  detail: string | null;
+  updatedAt: string;
+}
+
+/**
+ * A skill the app wrote for this user, and whether it may be installed into
+ * Claude Code. `installApproved` is true for text-only skills, and otherwise
+ * only after the user tapped Install with exactly this SKILL.md in front of them.
+ */
+export interface SkillRecord {
+  name: string;
+  description: string;
+  textOnly: boolean;
+  /** Why a skill is not text-only: code, shell, allowed-tools, external links. */
+  riskReasons: string[];
+  /** Hash of SKILL.md — what an install approval is bound to. */
+  skillMdHash: string | null;
+  /** Hash of every file — what tells a device its copy is stale. */
+  contentHash: string | null;
+  installApproved: boolean;
+  /** `removed` after an undo: devices take the install out and restore their backup. */
+  desiredState: 'installed' | 'removed';
+  jobId: string | null;
+  itemId: string | null;
+  installs: SkillInstall[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillFilesResponse {
+  name: string;
+  contentHash: string | null;
+  files: { path: string; content: string }[];
+}
+
+export interface SkillInstalledReport {
+  deviceId: string;
+  status: SkillInstallStatus;
+  contentHash?: string | null;
+  installedPath?: string | null;
+  backupPath?: string | null;
+  detail?: string | null;
 }

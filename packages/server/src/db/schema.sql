@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   triage_verdict TEXT,
   value_score   REAL,
   domains       TEXT NOT NULL DEFAULT '[]',
+  intent        TEXT NOT NULL DEFAULT 'default',
+  stage_costs   TEXT NOT NULL DEFAULT '{}',
   created_at     TEXT NOT NULL,
   updated_at     TEXT NOT NULL,
   UNIQUE (user_id, idempotency_key)
@@ -296,3 +298,43 @@ CREATE TABLE IF NOT EXISTS pathways (
   recommended INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_pathways_spec ON pathways(spec_id, ordinal);
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- Skills (RS-1, RS-3, RS-6)
+--
+-- The skill files live on disk under the user's artifact root; these rows hold
+-- what the install path needs: the safety classification, whether installing
+-- was approved (bound to the exact SKILL.md hash the user saw), and where each
+-- device reports the skill landed.
+-- ─────────────────────────────────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS skills (
+  user_id       TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+  name          TEXT NOT NULL,
+  description   TEXT NOT NULL DEFAULT '',
+  skill_md_hash TEXT,
+  content_hash  TEXT,
+  text_only     INTEGER NOT NULL DEFAULT 0,
+  risk_reasons  TEXT NOT NULL DEFAULT '[]',
+  -- Set to skill_md_hash when installing is approved; a changed SKILL.md
+  -- therefore needs approving again.
+  approved_hash TEXT,
+  desired_state TEXT NOT NULL DEFAULT 'installed',
+  job_id        TEXT,
+  item_id       TEXT,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  PRIMARY KEY (user_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS skill_installs (
+  user_id        TEXT NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+  name           TEXT NOT NULL,
+  device_id      TEXT NOT NULL,
+  status         TEXT NOT NULL,
+  content_hash   TEXT,
+  installed_path TEXT,
+  backup_path    TEXT,
+  detail         TEXT,
+  updated_at     TEXT NOT NULL,
+  PRIMARY KEY (user_id, name, device_id)
+);

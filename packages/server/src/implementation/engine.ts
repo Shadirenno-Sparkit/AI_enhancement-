@@ -310,7 +310,7 @@ export async function revertItem(runId: string, itemId: string): Promise<{ ok: b
     return { ok: false, steps: [] };
   }
 
-  const steps = await undoItem(result.undo);
+  const steps = await undoItem(result.undo, run.userId);
   const items = run.items.map((item) =>
     item.itemId === itemId
       ? {

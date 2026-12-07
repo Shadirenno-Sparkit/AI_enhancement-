@@ -1,5 +1,5 @@
 import type { CaptureSource, Job, JobRequiredAction, JobState, Platform } from '@aiapp/shared';
-import type { InputKind, LifeDomain, TriageVerdict } from '@aiapp/shared';
+import type { CaptureIntent, CostStage, InputKind, LifeDomain, StageCost, StageCosts, TriageVerdict } from '@aiapp/shared';
 import { JOB_STATE_ORDER, TERMINAL_JOB_STATES } from '@aiapp/shared';
 import { db, now, parseJson } from '../db/index.js';
 import { id, idempotencyKey } from '../util/ids.js';
@@ -29,6 +29,8 @@ interface JobRow {
   triage_verdict: string | null;
   value_score: number | null;
   domains: string | null;
+  intent: string | null;
+  stage_costs: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -40,6 +42,7 @@ function toJob(row: JobRow): Job {
     url: row.url,
     normalizedUrl: row.normalized_url,
     inputKind: (row.input_kind as InputKind) ?? 'link',
+    intent: row.intent === 'skill' ? 'skill' : 'default',
     bodyText: row.body_text,
     sharedText: row.shared_text,
     note: row.note,
@@ -60,6 +63,7 @@ function toJob(row: JobRow): Job {
     triageVerdict: (row.triage_verdict as TriageVerdict) ?? null,
     valueScore: row.value_score,
     domains: parseJson<LifeDomain[]>(row.domains, []),
+    stageCosts: parseJson<StageCosts>(row.stage_costs, {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -76,6 +80,7 @@ export interface CreateJobInput {
   inputKind?: InputKind;
   /** Raw text for a typed note, or the transcript of a dictated one. */
   bodyText?: string | null;
+  intent?: CaptureIntent;
 }
 
 /**
@@ -97,8 +102,8 @@ export function createOrGetJob(input: CreateJobInput): { job: Job; deduped: bool
   db()
     .prepare(
       `INSERT INTO jobs (job_id, user_id, url, normalized_url, idempotency_key, shared_text, note,
-                         platform, state, capture_source, input_kind, body_text, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?)`,
+                         platform, state, capture_source, input_kind, body_text, intent, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RECEIVED', ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       jobId,
@@ -112,6 +117,7 @@ export function createOrGetJob(input: CreateJobInput): { job: Job; deduped: bool
       input.captureSource,
       input.inputKind ?? 'link',
       input.bodyText ?? null,
+      input.intent ?? 'default',
       timestamp,
       timestamp,
     );
@@ -246,4 +252,34 @@ export function jobsSince(userId: string, sinceIso: string): Job[] {
     .prepare('SELECT * FROM jobs WHERE user_id = ? AND created_at >= ? ORDER BY created_at DESC')
     .all(userId, sinceIso) as JobRow[];
   return rows.map(toJob);
+}
+
+/** Switches an existing capture to the one-tap skill path (RS-6). */
+export function setJobIntent(jobId: string, userId: string, intent: CaptureIntent): void {
+  db().prepare('UPDATE jobs SET intent = ?, updated_at = ? WHERE job_id = ? AND user_id = ?').run(intent, now(), jobId, userId);
+}
+
+/**
+ * Adds to one stage's cost record (RS-9). Stages accumulate, so a retried
+ * download or a second authoring pass shows up as the total it really cost.
+ */
+export function addStageCost(jobId: string, stage: CostStage, delta: Partial<StageCost>): void {
+  const row = db().prepare('SELECT stage_costs FROM jobs WHERE job_id = ?').get(jobId) as
+    | { stage_costs: string | null }
+    | undefined;
+  if (!row) return;
+  const costs = parseJson<StageCosts>(row.stage_costs, {});
+  const current: StageCost = costs[stage] ?? { usd: 0, ms: 0 };
+  costs[stage] = {
+    usd: Number((current.usd + (delta.usd ?? 0)).toFixed(6)),
+    ms: current.ms + Math.round(delta.ms ?? 0),
+    ...(current.asrSeconds !== undefined || delta.asrSeconds !== undefined
+      ? { asrSeconds: (current.asrSeconds ?? 0) + (delta.asrSeconds ?? 0) }
+      : {}),
+    ...(current.modelTokens !== undefined || delta.modelTokens !== undefined
+      ? { modelTokens: (current.modelTokens ?? 0) + (delta.modelTokens ?? 0) }
+      : {}),
+    method: delta.method ?? current.method ?? null,
+  };
+  db().prepare('UPDATE jobs SET stage_costs = ? WHERE job_id = ?').run(JSON.stringify(costs), jobId);
 }
