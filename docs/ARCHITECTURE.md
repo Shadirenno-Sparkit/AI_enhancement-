@@ -196,6 +196,9 @@ both the digest's preference profile and future ranking.
 | Guardrails & sandbox | `src/implementation/guardrails.ts` |
 | Scheduler | `src/implementation/cron.ts`, `src/queue/worker.ts` |
 | Connectors | `src/repo/connectors.ts` |
+| Skill writer, validator, migration | `src/implementation/skillFormat.ts`, `skillAuthoring.ts`, `skillPersist.ts` |
+| Skill install into Claude Code | `src/implementation/skillInstall.ts` (direct), `src/api/routes/skills.ts`, `packages/desktop-bridge/src/bridge.js` (bridge) |
+| One-tap skill plan (capture intent `skill`) | `src/orchestrator/skillPlan.ts` |
 
 Each item type maps to a least-privilege scope set:
 

@@ -89,9 +89,9 @@ npm run dev     # API on :4000, PWA on :5173
 | Add to `.env` | What it unlocks |
 | --- | --- |
 | `ANTHROPIC_API_KEY=sk-ant-…` | Claude does the insight extraction, spec writing and artifact authoring instead of the rule-based analyzer |
-| `ASR_PROVIDER=openai` + `OPENAI_API_KEY=…` | Speech-to-text for clips with no caption track (most Reels and TikToks) |
+| [uv](https://docs.astral.sh/uv/) + `ffmpeg` on `PATH` | **Free** speech-to-text for clips with no caption track (most Reels and TikToks): the default `ASR_PROVIDER=auto` runs local Whisper via `uvx`, or uses `whisper` / `faster-whisper` if installed. An `OPENAI_API_KEY` takes precedence when set |
 | `VISION_PROVIDER=claude` | Reads text baked onto images and carousel slides |
-| `yt-dlp` on `PATH` | Author captions, auto-captions and audio download — the cleanest, highest-fidelity extraction path |
+| `yt-dlp` on `PATH` (or just uv) | Author captions, auto-captions and audio download — the cleanest, highest-fidelity extraction path. Without a global yt-dlp the app runs `uvx yt-dlp` |
 | `ffmpeg` on `PATH` | Frame sampling so on-screen text in videos gets read |
 | `ENABLE_BROWSER_AGENT=true` + `npx playwright install chromium` | Renders JavaScript-heavy pages and enables local one-time social sign-in |
 | `AUTO_PLAN_THRESHOLD=0` | How good a capture must look before it is planned without asking. `0` plans everything; raise it to trade automation for lower model spend |
@@ -112,6 +112,63 @@ For a hosted commercial deployment, set `SOCIAL_AUTH_MODE=disabled` until an
 isolated remote-browser/session broker is configured. A headed browser on the
 server host is a useful local MVP, not a safe multi-tenant SaaS authentication
 architecture. See [commercialization readiness](docs/COMMERCIALIZATION.md).
+
+---
+
+## Reel to skill
+
+Saw a reel that shows a workflow worth keeping? Turn it into a
+[Claude Code skill](https://docs.claude.com/en/docs/claude-code/skills) in one
+step. Nothing here needs an API key: the video is downloaded with yt-dlp (run
+through `uvx`, no login for public posts) and transcribed by Whisper on your
+own computer.
+
+**Once, on your computer:**
+
+1. Install [uv](https://docs.astral.sh/uv/) and ffmpeg — on a Mac,
+   `brew install uv ffmpeg`.
+2. Clone this repo and run `npm install`.
+
+**From Claude Code** (no server needed):
+
+1. Open Claude Code in this repo.
+2. Type `/reel-to-skill https://www.instagram.com/reel/…`
+3. Claude downloads and transcribes the reel (`npm run skill -- <url>`), writes
+   the skill by Anthropic's skill-creator rules, checks it
+   (`npm run skill -- --validate <folder>`), and saves it to
+   `~/.claude/skills/<name>/`. Anything already there under that name is moved
+   to `~/.claude/skills/.aiapp-backup/` first.
+4. Start a new Claude Code session and use the skill by its trigger phrase or
+   `/<name>`.
+
+**From the app** (phone or browser):
+
+1. On **Capture**, paste the link and tick **Make it a skill** — or turn on
+   **Shared links become Claude Code skills**, or add `#skill` when you share.
+2. The app skips the plan, writes exactly one skill and approves it for you
+   (the trust dial still applies: under *Ask me every time* it waits).
+3. The desktop bridge (`npm run bridge`) installs it into `~/.claude/skills`
+   on its next pass. On a server running on your own computer, set
+   `SKILL_INSTALL_MODE=direct` and it installs immediately.
+4. **Undo** on the review screen removes it from Claude Code and restores
+   whatever it replaced.
+
+**Safety:** only *text-only* skills are approved and installed without asking.
+A skill that contains shell commands or code, declares `allowed-tools`,
+bundles a script or links to external URLs is held until you read its
+SKILL.md on the review screen and approve it. The transcript is kept with the
+skill (`references/source-transcript.md`) as untrusted data, and the skill is
+written only from what the video actually said.
+
+Each skill is a folder Claude Code loads as-is:
+
+```
+~/.claude/skills/morning-priorities/
+├── SKILL.md                       # frontmatter: name + description only
+└── references/
+    ├── source.md                  # link, title, author, capture date
+    └── source-transcript.md       # what the video said
+```
 
 ---
 
@@ -144,7 +201,7 @@ AI Enhancement App/
 ├── _index.md                          # every link, with status
 ├── _instructions.md                   # standing instructions accumulated across links
 ├── _settings.md                       # setting changes with exact steps
-├── _skills/                           # reusable skills, ready to drop into Claude Code
+├── _skills/<name>/SKILL.md            # Claude Code skills (+ references/), installed by the bridge
 └── 2026-07-30__instagram__morning-inbox-summary/
     ├── 00_source.json                 # url, platform, capture time, shared text
     ├── 01_transcript.vtt              # captions/subtitles when time-coded
@@ -162,7 +219,8 @@ AI Enhancement App/
 Three ways to get these onto your machine:
 
 1. **Desktop bridge** — `npm run bridge` on your own computer. Polls and writes
-   the folders to `~/Desktop/AI Enhancement App`. No inbound connection needed.
+   the folders to `~/Desktop/AI Enhancement App`, and installs approved skills
+   into `~/.claude/skills`. No inbound connection needed.
 2. **Export everything** — one button in Settings, downloads the whole tree as a zip.
 3. **Per-link zip** — from any link's detail screen.
 
@@ -192,7 +250,8 @@ The engine only ever holds the permissions an item's *type* implies, recomputed
 server-side — a model response cannot widen what a run is allowed to touch. It
 refuses fetches to private/loopback addresses, never executes shell commands
 (it prepares and explains them for you to run), and confines every write to your
-own artifact folder.
+own artifact folder — or, for an approved skill, to Claude Code's skills folder
+(`CLAUDE_SKILLS_DIR`), backing up anything it replaces.
 
 ---
 
@@ -250,6 +309,7 @@ packages/
 ├── web/             the PWA — capture, profile, review, digest, settings
 └── desktop-bridge/  dependency-free CLI that syncs folders to your desktop
 docs/                architecture, API, deployment, traceability, source documents
+.claude/skills/      the /reel-to-skill entry point for Claude Code
 scripts/             icon generation
 ```
 
@@ -259,7 +319,7 @@ scripts/             icon generation
 npm test
 ```
 
-The 131-test suite covers the extraction waterfall (captioned video, rolling-window
+The 157-test suite covers the extraction waterfall (captioned video, rolling-window
 auto-captions, silent carousels, audio-only clips), analyzer fidelity including
 the grounded-application fallback, the full capture → triage → plan → approve →
 implement loop, per-user isolation, path traversal, scope containment, dry-run,
@@ -272,6 +332,13 @@ verdict become a false "no insight" result, that no item type holds a scope capa
 spending money or sending a message, that confirming a held item leaves the
 trust posture untouched, and that the generated n8n workflow imports as a
 connected graph with unique node ids.
+
+The reel-to-skill suite (`skills.test.ts`) covers the skill writer and
+validator, idempotent migration of old flat skills, the ASR auto order with
+fake Whisper binaries on `PATH`, the `uvx yt-dlp` fallback and signed-out-first
+fetching, the one-tap skill capture under each trust posture, the text-only
+install guardrail, bridge install with backup, undo and path-escape refusal,
+and per-user isolation of the skills API.
 
 ## Licence
 

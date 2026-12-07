@@ -67,9 +67,18 @@ immediately; all processing happens on the queue.
   "sharedText": "optional caption text shared alongside",
   "note": "optional one-line steer for the analysis",
   "captureSource": "share_target",
-  "clientRef": "optional client id for offline retry"
+  "clientRef": "optional client id for offline retry",
+  "intent": "default"
 }
 ```
+
+`intent` is `default` or `skill` (also accepted by `POST /v1/captures`). `skill`
+is the one-tap "make it a skill" path: triage is skipped, the plan is exactly
+one `create_skill` item authored from the transcript, and the capture counts as
+approval — the trust dial still applies, and a skill that is not text-only is
+left for the user to approve with its SKILL.md shown. Re-sharing an already
+captured link with `intent: "skill"` switches that capture to the skill path
+(`deduped: true`, `state: "RECEIVED"`).
 
 `url` is **not** validated as a strict URL — the share sheet delivers free text
 with a link inside it, and the server extracts the URL from whatever it gets.
@@ -247,6 +256,30 @@ segments cannot read outside the user's own tree.
 
 ---
 
+## Skills (Claude Code)
+
+Skills are written as `_skills/<name>/SKILL.md` folders under the user's
+artifact root and installed into Claude Code's skills folder by the desktop
+bridge (`SKILL_INSTALL_MODE=bridge`) or by the server itself (`direct`). All
+routes require auth; every lookup is by the signed-in user, so a skill name
+never reaches another user's skill. Names are kebab-case, ≤64 characters
+(`400` otherwise).
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /v1/skills` | `{ installMode, skills: SkillRecord[] }` — each with `textOnly`, `riskReasons`, `installApproved`, `desiredState` (`installed` \| `removed` after an undo) and per-device `installs`. Legacy flat skills are migrated and adopted on first call. |
+| `GET /v1/skills/{name}` | `{ skill, skillMd }` — for the review screen. |
+| `GET /v1/skills/{name}/files` | `{ name, contentHash, files: [{ path, content }] }` — everything a device installs. |
+| `POST /v1/skills/{name}/installed` | A device reports `{ deviceId, status: installed\|failed\|removed, contentHash?, installedPath?, backupPath?, detail? }`. |
+| `POST /v1/skills/{name}/approve-install` | The explicit Install tap: `{ skillMdHash }` of the SKILL.md the user saw. `409 skill_changed` if it no longer matches. |
+
+A skill is approved for install automatically only when it is text-only. One
+that contains code or shell commands, declares `allowed-tools`, bundles a
+script, or links to external URLs needs either approval of its `create_skill`
+item with that exact SKILL.md shown, or the Install tap.
+
+---
+
 ## User, preferences & connectors
 
 | Endpoint | Purpose |
@@ -284,8 +317,9 @@ UI can be honest about what will happen to a link rather than silently degrading
 ```json
 {
   "analysis": { "provider": "claude", "live": true },
-  "speechToText": { "provider": "openai", "live": true },
+  "speechToText": { "provider": "whisper-local", "live": true, "mode": "auto", "detail": "uvx --from openai-whisper whisper · model small" },
   "vision": { "provider": "claude", "live": true },
+  "skillInstall": { "mode": "bridge", "directory": null },
   "browserAgent": false,
   "socialAuth": { "mode": "disabled", "available": false },
   "autonomousImplementation": true,
