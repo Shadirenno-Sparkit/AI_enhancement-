@@ -109,7 +109,7 @@ Honest ones, worth knowing before relying on this:
 
 ## Test coverage
 
-157 tests across eight suites:
+158 tests across eight suites:
 
 | Suite | Covers |
 | --- | --- |

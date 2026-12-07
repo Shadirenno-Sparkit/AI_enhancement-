@@ -239,7 +239,11 @@ export async function skillInstallPass(config, state) {
     console.error(`✗ Could not list skills (HTTP ${response.status})`);
     return outcome;
   }
-  const { skills } = await response.json();
+  const { skills, installMode } = await response.json();
+  // The server's setting wins: with SKILL_INSTALL_MODE=off nothing is
+  // installed, and with `direct` the server installs itself. Removals
+  // (undo) are still carried out either way.
+  const serverAllowsBridge = installMode === undefined || installMode === 'bridge';
 
   for (const skill of skills) {
     const name = skill.name;
@@ -269,7 +273,7 @@ export async function skillInstallPass(config, state) {
 
     // Only skills the app approved for install: text-only ones, or ones the
     // user tapped Install on with this exact SKILL.md shown.
-    if (!skill.installApproved || !skill.contentHash) continue;
+    if (!serverAllowsBridge || !skill.installApproved || !skill.contentHash) continue;
     if (local && local.status === 'installed' && local.contentHash === skill.contentHash) continue;
 
     try {
@@ -277,8 +281,15 @@ export async function skillInstallPass(config, state) {
       if (!filesResponse.ok) throw new Error(`HTTP ${filesResponse.status} fetching files`);
       const body = await filesResponse.json();
       if (!Array.isArray(body.files) || body.files.length === 0) throw new Error('the skill has no files');
-      const result = await installSkillFolder(config.claudeSkillsDir, name, body.files);
+      // The approval covers the content listed a moment ago. If the skill was
+      // rewritten in between, these files are not what was approved: leave it
+      // for the next pass, which sees the new approval state.
       const contentHash = filesHash(body.files);
+      if (contentHash !== skill.contentHash) {
+        console.log(`  … skill ${name} changed since it was listed; will retry next pass`);
+        continue;
+      }
+      const result = await installSkillFolder(config.claudeSkillsDir, name, body.files);
       state.skills[name] = { status: 'installed', contentHash, backupPath: result.backupPath };
       await reportInstall(config, state.deviceId, name, {
         status: 'installed',

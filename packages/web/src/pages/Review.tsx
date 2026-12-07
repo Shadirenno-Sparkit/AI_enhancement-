@@ -668,6 +668,16 @@ function SkillPanel({
 }): JSX.Element {
   const [record, setRecord] = useState(skill.record);
   const [loaded, setLoaded] = useState<{ skillMd: string | null; hash: string | null } | null>(null);
+
+  // The spec is polled while a run is in flight; adopt a newly written (or
+  // rewritten) record, and drop any SKILL.md loaded for the previous version.
+  const incomingHash = skill.record?.skillMdHash ?? null;
+  const incomingState = skill.record ? `${skill.record.contentHash}|${skill.record.installApproved}|${skill.record.desiredState}|${skill.record.installs.map((install) => `${install.deviceId}:${install.status}:${install.contentHash}`).join(',')}` : null;
+  useEffect(() => {
+    setRecord(skill.record);
+    setLoaded((current) => (current && current.hash !== incomingHash ? null : current));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingState, incomingHash]);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 

@@ -319,7 +319,7 @@ scripts/             icon generation
 npm test
 ```
 
-The 157-test suite covers the extraction waterfall (captioned video, rolling-window
+The 158-test suite covers the extraction waterfall (captioned video, rolling-window
 auto-captions, silent carousels, audio-only clips), analyzer fidelity including
 the grounded-application fallback, the full capture → triage → plan → approve →
 implement loop, per-user isolation, path traversal, scope containment, dry-run,

@@ -28,7 +28,7 @@ npm test
 npm audit
 ```
 
-Current baseline: 157 tests pass (131 existing + 26 reel-to-skill); build and
+Current baseline: 158 tests pass (131 existing + 27 reel-to-skill); build and
 typecheck pass; `npm audit` reports zero known vulnerabilities.
 
 ## Current integrated product
