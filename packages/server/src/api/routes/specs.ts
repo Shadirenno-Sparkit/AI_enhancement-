@@ -93,7 +93,7 @@ const decisionSchema = z
         z.object({
           itemId: z.string().min(1),
           decision: z.enum(DECISION_CHOICES),
-          edits: z.record(z.unknown()).optional(),
+          edits: z.record(z.string(), z.unknown()).optional(),
         }),
       )
       .max(100)
