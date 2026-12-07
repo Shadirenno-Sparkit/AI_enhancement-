@@ -570,6 +570,8 @@ function ItemCard({
           </p>
         ) : null}
 
+        {item.type === 'create_skill' && item.skill ? <SkillPanel skill={item.skill} /> : null}
+
         {result ? (
           <div className="item__result">
             {result.summary}
@@ -645,6 +647,102 @@ function ItemCard({
           </>
         ) : null}
       </Disclosure>
+    </div>
+  );
+}
+
+/**
+ * A skill item's name, description, safety class and install status (RS-6).
+ *
+ * The SKILL.md is always one tap away, and for a skill that is not text-only
+ * the Install button only appears next to it: the approval is bound to the
+ * hash of the text on screen, so it cannot approve something unseen.
+ */
+function SkillPanel({ skill }: { skill: NonNullable<ReviewItem['skill']> }): JSX.Element {
+  const [record, setRecord] = useState(skill.record);
+  const [loaded, setLoaded] = useState<{ skillMd: string | null; hash: string | null } | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const name = record?.name ?? skill.preview?.name ?? 'skill';
+  const description = record?.description || skill.preview?.description || '';
+  const textOnly = record ? record.textOnly : (skill.preview?.textOnly ?? true);
+  const reasons = record?.riskReasons ?? skill.preview?.riskReasons ?? [];
+  const skillMd = loaded?.skillMd ?? (record ? null : (skill.preview?.skillMd ?? null));
+
+  const installed = record?.installs.filter((install) => install.status === 'installed') ?? [];
+  const status = !record
+    ? 'not written yet'
+    : record.desiredState === 'removed'
+      ? 'removed'
+      : installed.length > 0
+        ? `installed on ${installed.map((install) => install.deviceId).join(', ')}`
+        : !record.installApproved
+          ? 'waiting for your review'
+          : skill.installMode === 'off'
+            ? 'install is off on this server'
+            : skill.installMode === 'bridge'
+              ? 'waiting for the desktop bridge'
+              : 'installing';
+
+  const load = async (): Promise<void> => {
+    if (!record || loaded) return;
+    const response = await api.skill(record.name);
+    setLoaded({ skillMd: response.skillMd, hash: response.skill.skillMdHash });
+    setRecord(response.skill);
+  };
+
+  return (
+    <div className="card card--flat" style={{ marginTop: 10 }}>
+      <p style={{ margin: 0 }}>
+        <code>{name}</code>{' '}
+        {textOnly ? <Badge tone="success">text-only</Badge> : <Badge tone="warning">needs review</Badge>}{' '}
+        <Badge tone={installed.length > 0 ? 'success' : 'default'}>{status}</Badge>
+      </p>
+      {description ? (
+        <p className="muted" style={{ fontSize: 14, margin: '6px 0 0' }}>
+          {description}
+        </p>
+      ) : null}
+      {!textOnly ? (
+        <p className="item__flag">
+          <IconAlert size={15} />
+          <span>This skill {reasons.join(', ')}. Read it before it goes into Claude Code.</span>
+        </p>
+      ) : null}
+
+      <Disclosure summary="Show SKILL.md" onToggle={(open: boolean) => (open ? void load() : undefined)}>
+        {skillMd ? (
+          <pre style={{ whiteSpace: 'pre-wrap', fontSize: 13, maxHeight: 360, overflow: 'auto' }}>{skillMd}</pre>
+        ) : (
+          <p className="faint">{record ? 'Loading…' : 'Written when this item runs.'}</p>
+        )}
+      </Disclosure>
+
+      {record && !record.installApproved && record.desiredState !== 'removed' && loaded?.hash ? (
+        <div className="btn-row" style={{ marginTop: 8 }}>
+          <button
+            className="btn btn--sm"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const response = await api.approveSkillInstall(record.name, loaded.hash!);
+                setRecord(response.skill);
+                setNote(response.note);
+              } catch (err) {
+                setNote(err instanceof Error ? err.message : String(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {busy ? <Spinner label="Approving" /> : null}
+            Install this skill
+          </button>
+        </div>
+      ) : null}
+      {note ? <p className="faint" style={{ marginTop: 6 }}>{note}</p> : null}
     </div>
   );
 }

@@ -195,15 +195,26 @@ export function Disclosure({
   summary,
   children,
   defaultOpen = false,
+  onToggle,
 }: {
   summary: string;
   children: ReactNode;
   defaultOpen?: boolean;
+  /** Called with the new state, e.g. to load content only when first opened. */
+  onToggle?: (open: boolean) => void;
 }): JSX.Element {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <>
-      <button type="button" className="disclosure" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button
+        type="button"
+        className="disclosure"
+        aria-expanded={open}
+        onClick={() => {
+          setOpen(!open);
+          onToggle?.(!open);
+        }}
+      >
         <svg
           className="disclosure__caret"
           width={12}

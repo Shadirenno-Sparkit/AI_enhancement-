@@ -581,6 +581,19 @@ export function Settings({
         </Notice>
       ) : null}
 
+      {/* RS-4: speech-to-text is free when a local Whisper is installed, so say
+          which one is in use — or exactly what to install — up front. */}
+      {capabilities ? (
+        <Notice kind={capabilities.speechToText.live ? 'info' : 'warning'}>
+          <strong>Speech-to-text:</strong>{' '}
+          {capabilities.speechToText.live
+            ? `${capabilities.speechToText.provider === 'whisper-local' ? 'local Whisper (free)' : capabilities.speechToText.provider}${
+                capabilities.speechToText.detail ? ` — ${capabilities.speechToText.detail}` : ''
+              }`
+            : `not available. ${capabilities.speechToText.detail ?? ''}`}
+        </Notice>
+      ) : null}
+
       {/* Deployment diagnostics are for whoever is running the server, not for
           the person deciding what to approve. Collapsed, and last. */}
       <p className="section-label">Diagnostics</p>
@@ -601,7 +614,24 @@ export function Settings({
                 <Badge tone={capabilities.speechToText.live ? 'success' : 'warning'}>
                   {capabilities.speechToText.live ? 'live' : 'disabled'}
                 </Badge>
+                {capabilities.speechToText.detail ? (
+                  <span className="faint" style={{ display: 'block' }}>
+                    {capabilities.speechToText.detail}
+                  </span>
+                ) : null}
               </dd>
+              {capabilities.skillInstall ? (
+                <>
+                  <dt className="faint">Skill install</dt>
+                  <dd style={{ margin: 0 }}>
+                    {capabilities.skillInstall.mode === 'bridge'
+                      ? 'by the desktop bridge into ~/.claude/skills'
+                      : capabilities.skillInstall.mode === 'direct'
+                        ? `by this server into ${capabilities.skillInstall.directory ?? '~/.claude/skills'}`
+                        : 'off'}
+                  </dd>
+                </>
+              ) : null}
               <dt className="faint">Vision / OCR</dt>
               <dd style={{ margin: 0 }}>
                 {capabilities.vision.provider}{' '}

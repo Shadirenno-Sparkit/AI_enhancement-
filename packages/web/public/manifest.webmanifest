@@ -27,6 +27,7 @@
   },
   "shortcuts": [
     { "name": "Paste a link", "url": "/#/capture" },
+    { "name": "Make a skill", "short_name": "Skill", "description": "Turn a reel into a Claude Code skill", "url": "/#/capture?intent=skill" },
     { "name": "Review specs", "url": "/#/library" }
   ]
 }
