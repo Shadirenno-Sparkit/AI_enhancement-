@@ -570,7 +570,7 @@ function ItemCard({
           </p>
         ) : null}
 
-        {item.type === 'create_skill' && item.skill ? <SkillPanel skill={item.skill} /> : null}
+        {item.type === 'create_skill' && item.skill ? <SkillPanel skill={item.skill} shownAbove={item.why} /> : null}
 
         {result ? (
           <div className="item__result">
@@ -658,7 +658,14 @@ function ItemCard({
  * the Install button only appears next to it: the approval is bound to the
  * hash of the text on screen, so it cannot approve something unseen.
  */
-function SkillPanel({ skill }: { skill: NonNullable<ReviewItem['skill']> }): JSX.Element {
+function SkillPanel({
+  skill,
+  shownAbove,
+}: {
+  skill: NonNullable<ReviewItem['skill']>;
+  /** Text the item card already shows, so the description is not repeated. */
+  shownAbove?: string;
+}): JSX.Element {
   const [record, setRecord] = useState(skill.record);
   const [loaded, setLoaded] = useState<{ skillMd: string | null; hash: string | null } | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -699,7 +706,7 @@ function SkillPanel({ skill }: { skill: NonNullable<ReviewItem['skill']> }): JSX
         {textOnly ? <Badge tone="success">text-only</Badge> : <Badge tone="warning">needs review</Badge>}{' '}
         <Badge tone={installed.length > 0 ? 'success' : 'default'}>{status}</Badge>
       </p>
-      {description ? (
+      {description && description !== shownAbove ? (
         <p className="muted" style={{ fontSize: 14, margin: '6px 0 0' }}>
           {description}
         </p>

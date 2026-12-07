@@ -157,12 +157,26 @@ export function draftSkillOffline(input: {
   title?: string | null;
   hint?: { name?: string; description?: string; body?: string } | null;
 }): AuthoredSkill {
+  // A short caption is usually a sequence ("First… Then… Finally…"), and
+  // keeping every sentence in order reads better than the highest-scoring
+  // tips. Longer transcripts fall back to tip extraction.
+  const sentences = splitSentences(input.transcript).map((sentence) => sentence.text);
+  const hook = hookTitle(input.transcript);
+  const ordered = hook ? sentences.slice(1) : sentences;
   const tips = extractCandidateTips(input.transcript, 8).map((tip) => tip.text);
-  const steps = (tips.length > 0 ? tips : splitSentences(input.transcript).map((sentence) => sentence.text).slice(0, 6))
-    .map((text) => capitalise(stripAdviceFraming(text).replace(/\s+/g, ' ').trim()))
+  const source = ordered.length > 0 && ordered.length <= 12 ? ordered : tips.length > 0 ? tips : sentences.slice(0, 6);
+  const steps = source
+    .map((text) =>
+      capitalise(
+        stripAdviceFraming(text)
+          .replace(/^(first|then|next|after that|finally|lastly|and)\s*,?\s+/i, '')
+          .replace(/\s+/g, ' ')
+          .trim(),
+      ),
+    )
     .filter((text) => text.length > 3);
 
-  const title = (input.title?.trim() || hookTitle(input.transcript) || (steps[0] ? titleFromTip(steps[0]) : 'Captured routine')).slice(0, 80);
+  const title = (input.title?.trim() || hook || (steps[0] ? titleFromTip(steps[0]) : 'Captured routine')).slice(0, 80);
   const name = slugifySkillName(input.hint?.name || title) || 'captured-routine';
   const task = lowerFirst(title.replace(/[.!?]+$/, ''));
 

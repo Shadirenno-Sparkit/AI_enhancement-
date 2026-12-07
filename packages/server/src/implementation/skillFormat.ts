@@ -134,7 +134,8 @@ function unquote(value: string): string {
 /** YAML scalar that survives colons, hashes and quotes without a YAML library. */
 function yamlScalar(value: string): string {
   const plain = /^[A-Za-z0-9(][^:#\n"'`{}[\]|>&*!%@]*$/.test(value) && !/\s$/.test(value);
-  return plain ? value : JSON.stringify(value);
+  // Single-quoted YAML needs only '' for a quote, so it stays readable.
+  return plain ? value : `'${value.replace(/'/g, "''")}'`;
 }
 
 export function renderSkillMd(skill: Pick<ValidatedSkill, 'name' | 'description' | 'body'>): string {
