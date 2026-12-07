@@ -16,13 +16,22 @@
  *
  * Files are written to "~/Desktop/AI Enhancement App" by default, one subfolder
  * per processed link, matching Technical Specification §11.1 exactly.
+ *
+ * It also installs approved skills into Claude Code (RS-3): every pass asks
+ * `GET /v1/skills` for skills approved for install and copies each one into
+ * CLAUDE_SKILLS_DIR (default ~/.claude/skills) as `<name>/SKILL.md`. Anything
+ * it would replace is first moved to `<CLAUDE_SKILLS_DIR>/.aiapp-backup/`, every
+ * path goes through the same `safeJoin` guard as the folder sync, and an undo
+ * in the app removes the install and restores that backup.
  */
 
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 
 const ROOT_FOLDER_NAME = 'AI Enhancement App';
 const STATE_FILE = '.aiapp-bridge-state.json';
@@ -51,12 +60,20 @@ async function loadConfig() {
   const token = process.env.BRIDGE_TOKEN || '';
   const dest = path.resolve(expandHome(process.env.BRIDGE_DEST || path.join('~', 'Desktop', ROOT_FOLDER_NAME)));
   const pollSeconds = Number(process.env.BRIDGE_POLL_SECONDS || 60);
+  const claudeSkillsDir = path.resolve(expandHome(process.env.CLAUDE_SKILLS_DIR || path.join('~', '.claude', 'skills')));
+  const skillInstallMode = process.env.SKILL_INSTALL_MODE || 'bridge';
 
-  return { apiUrl, token, dest, pollSeconds };
+  return { apiUrl, token, dest, pollSeconds, claudeSkillsDir, skillInstallMode };
 }
 
 let accessToken = '';
 let refreshToken = '';
+
+/** For callers (and tests) that drive the passes directly rather than via main(). */
+export function setAccessToken(token, refresh = '') {
+  accessToken = token;
+  refreshToken = refresh;
+}
 
 async function apiFetch(config, apiPath, options = {}) {
   const response = await fetch(`${config.apiUrl}${apiPath}`, {
@@ -107,12 +124,179 @@ async function writeState(config, state) {
 }
 
 /** Rejects any archive path that would escape the destination folder. */
-function safeJoin(root, relative) {
+export function safeJoin(root, relative) {
   const resolved = path.resolve(root, relative);
   if (resolved !== root && !resolved.startsWith(root + path.sep)) {
     throw new Error(`Refusing to write outside the destination: ${relative}`);
   }
   return resolved;
+}
+
+// ─── Skill install (RS-3) ────────────────────────────────────────────────────
+
+const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const BACKUP_DIR = '.aiapp-backup';
+const STAGING_DIR = '.aiapp-staging';
+
+function isValidSkillName(name) {
+  return typeof name === 'string' && name.length > 0 && name.length <= 64 && SKILL_NAME.test(name);
+}
+
+function stamp() {
+  return new Date().toISOString().replace(/[:.]/g, '-');
+}
+
+async function pathExists(target) {
+  try {
+    await fs.stat(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Same hash the server reports, so a device can tell its copy is current. */
+export function filesHash(files) {
+  const sorted = [...files].sort((a, b) => a.path.localeCompare(b.path));
+  const hash = createHash('sha256');
+  hash.update(sorted.map((file) => `${file.path}\0${file.content}\0`).join(''));
+  return hash.digest('hex');
+}
+
+/**
+ * Copies a skill into `<skillsDir>/<name>`. The files are staged first, so a
+ * path that tries to escape aborts the install before anything real changes;
+ * whatever was already installed under that name is moved to the backup
+ * folder rather than overwritten.
+ */
+export async function installSkillFolder(skillsDir, name, files) {
+  if (!isValidSkillName(name)) throw new Error(`Refusing to install a skill named "${name}"`);
+  const root = path.resolve(skillsDir);
+  await fs.mkdir(root, { recursive: true });
+  const target = safeJoin(root, name);
+  const staging = safeJoin(root, path.join(STAGING_DIR, `${name}-${stamp()}`));
+  await fs.rm(staging, { recursive: true, force: true });
+  try {
+    for (const file of files) {
+      const destination = safeJoin(staging, file.path);
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await fs.writeFile(destination, file.content, 'utf8');
+    }
+    let backupPath = null;
+    if (await pathExists(target)) {
+      backupPath = safeJoin(root, path.join(BACKUP_DIR, `${name}-${stamp()}`));
+      await fs.mkdir(path.dirname(backupPath), { recursive: true });
+      await fs.rename(target, backupPath);
+    }
+    await fs.rename(staging, target);
+    return { installedPath: target, backupPath };
+  } finally {
+    await fs.rm(staging, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+/** Removes an install and puts back the folder it replaced, if there was one. */
+export async function uninstallSkillFolder(skillsDir, name, backupPath) {
+  if (!isValidSkillName(name)) throw new Error(`Refusing to remove a skill named "${name}"`);
+  const root = path.resolve(skillsDir);
+  const target = safeJoin(root, name);
+  await fs.rm(target, { recursive: true, force: true });
+  if (!backupPath) return { restored: false };
+  // The backup path comes from this device's own state, but check it anyway.
+  const backup = path.resolve(backupPath);
+  if (!backup.startsWith(path.resolve(root, BACKUP_DIR) + path.sep)) {
+    throw new Error('Refusing to restore a backup from outside the backup folder');
+  }
+  if (!(await pathExists(backup))) return { restored: false };
+  await fs.rename(backup, target);
+  return { restored: true };
+}
+
+async function reportInstall(config, deviceId, name, report) {
+  const response = await apiFetch(config, `/v1/skills/${encodeURIComponent(name)}/installed`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ deviceId, ...report }),
+  });
+  return response.ok;
+}
+
+/**
+ * One install pass. Installs every approved skill whose content this device
+ * does not have yet, and takes out (restoring the backup) every skill the user
+ * undid in the app. `state` is this device's own record of what it installed;
+ * the caller persists it.
+ */
+export async function skillInstallPass(config, state) {
+  const outcome = { installed: 0, removed: 0, failed: 0 };
+  if (config.skillInstallMode !== 'bridge') return { ...outcome, skipped: true };
+
+  state.deviceId = state.deviceId || process.env.BRIDGE_DEVICE_ID || `${os.hostname().replace(/[^A-Za-z0-9._-]/g, '-')}-${randomBytes(3).toString('hex')}`;
+  state.skills = state.skills || {};
+
+  const response = await apiFetch(config, '/v1/skills');
+  if (!response.ok) {
+    console.error(`✗ Could not list skills (HTTP ${response.status})`);
+    return outcome;
+  }
+  const { skills } = await response.json();
+
+  for (const skill of skills) {
+    const name = skill.name;
+    if (!isValidSkillName(name)) {
+      console.error(`✗ Skipping a skill with an unsafe name: ${JSON.stringify(name)}`);
+      continue;
+    }
+    const local = state.skills[name];
+
+    if (skill.desiredState === 'removed') {
+      if (!local || local.status !== 'installed') continue;
+      try {
+        const result = await uninstallSkillFolder(config.claudeSkillsDir, name, local.backupPath);
+        state.skills[name] = { status: 'removed', contentHash: null, backupPath: null };
+        await reportInstall(config, state.deviceId, name, {
+          status: 'removed',
+          detail: result.restored ? 'Restored the previous version from backup' : null,
+        });
+        outcome.removed++;
+        console.log(`  − skill ${name}${result.restored ? ' (previous version restored)' : ''}`);
+      } catch (err) {
+        outcome.failed++;
+        console.error(`✗ Could not remove skill ${name}: ${err instanceof Error ? err.message : err}`);
+      }
+      continue;
+    }
+
+    // Only skills the app approved for install: text-only ones, or ones the
+    // user tapped Install on with this exact SKILL.md shown.
+    if (!skill.installApproved || !skill.contentHash) continue;
+    if (local && local.status === 'installed' && local.contentHash === skill.contentHash) continue;
+
+    try {
+      const filesResponse = await apiFetch(config, `/v1/skills/${encodeURIComponent(name)}/files`);
+      if (!filesResponse.ok) throw new Error(`HTTP ${filesResponse.status} fetching files`);
+      const body = await filesResponse.json();
+      if (!Array.isArray(body.files) || body.files.length === 0) throw new Error('the skill has no files');
+      const result = await installSkillFolder(config.claudeSkillsDir, name, body.files);
+      const contentHash = filesHash(body.files);
+      state.skills[name] = { status: 'installed', contentHash, backupPath: result.backupPath };
+      await reportInstall(config, state.deviceId, name, {
+        status: 'installed',
+        contentHash,
+        installedPath: result.installedPath,
+        backupPath: result.backupPath,
+        detail: result.backupPath ? `Backed up the previous version to ${result.backupPath}` : null,
+      });
+      outcome.installed++;
+      console.log(`  ↓ skill ${name} → ${result.installedPath}`);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      outcome.failed++;
+      console.error(`✗ Could not install skill ${name}: ${message}`);
+      await reportInstall(config, state.deviceId, name, { status: 'failed', detail: message.slice(0, 500) }).catch(() => false);
+    }
+  }
+  return outcome;
 }
 
 async function syncOnce(config) {
@@ -188,8 +372,13 @@ async function syncOnce(config) {
   }
   await fs.writeFile(path.join(config.dest, '_index.md'), `${indexLines.join('\n')}\n`, 'utf8');
 
+  const skills = await skillInstallPass(config, state).catch((err) => {
+    console.error(`✗ Skill install pass failed: ${err instanceof Error ? err.message : err}`);
+    return { installed: 0, removed: 0, failed: 1 };
+  });
+
   await writeState(config, state);
-  return { written };
+  return { written, skills };
 }
 
 async function main() {
@@ -215,6 +404,11 @@ async function main() {
   console.log('AI Enhancement App — desktop bridge');
   console.log(`  server: ${config.apiUrl}`);
   console.log(`  folder: ${config.dest}`);
+  console.log(
+    config.skillInstallMode === 'bridge'
+      ? `  skills: ${config.claudeSkillsDir}`
+      : `  skills: not installed by the bridge (SKILL_INSTALL_MODE=${config.skillInstallMode})`,
+  );
   console.log(once ? '  mode:   one-shot' : `  mode:   polling every ${config.pollSeconds}s`);
   console.log('');
 
@@ -223,6 +417,7 @@ async function main() {
       const result = await syncOnce(config);
       if (result.fatal) process.exit(1);
       if (result.written > 0) console.log(`✓ Wrote ${result.written} file${result.written === 1 ? '' : 's'}`);
+      if (result.skills?.installed) console.log(`✓ Installed ${result.skills.installed} skill${result.skills.installed === 1 ? '' : 's'}`);
     } catch (err) {
       console.error(`✗ Sync failed: ${err instanceof Error ? err.message : err}`);
     }
@@ -238,7 +433,19 @@ async function main() {
   });
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+// Run only when executed directly, so the install pass can be imported and tested.
+// realpath, because an npm bin is a symlink to this file.
+function isMainModule() {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+const invokedDirectly = isMainModule();
+if (invokedDirectly) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
