@@ -13,10 +13,12 @@
  *  3. Cache the app shell so the UI opens instantly and works offline.
  */
 
-const VERSION = 'v1';
+const VERSION = 'v2';
 const SHELL_CACHE = `shell-${VERSION}`;
 const QUEUE_DB = 'aiapp-capture-queue';
 const QUEUE_STORE = 'pending';
+const SETTINGS_DB = 'aiapp-settings';
+const SETTINGS_STORE = 'kv';
 
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
 
@@ -106,6 +108,7 @@ async function flushQueue(token) {
           note: entry.note,
           captureSource: entry.captureSource || 'share_target',
           clientRef: entry.clientRef,
+          intent: entry.intent === 'skill' ? 'skill' : 'default',
         }),
       });
       // 4xx other than auth means this entry will never succeed — drop it
@@ -122,7 +125,63 @@ async function flushQueue(token) {
   return { sent, remaining: (await queueAll()).length };
 }
 
+// ─── Settings (IndexedDB) ────────────────────────────────────────────────────
+//
+// The share sheet only ever hands over title/text/url, so "make it a skill"
+// cannot ride along as a share-target field. The Capture screen's toggle is
+// stored here instead, where the share handler can read it with no page open.
+
+function openSettings() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(SETTINGS_DB, 1);
+    request.onupgradeneeded = () => {
+      if (!request.result.objectStoreNames.contains(SETTINGS_STORE)) request.result.createObjectStore(SETTINGS_STORE);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function getSetting(key) {
+  try {
+    const db = await openSettings();
+    return await new Promise((resolve) => {
+      const request = db.transaction(SETTINGS_STORE, 'readonly').objectStore(SETTINGS_STORE).get(key);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => resolve(undefined);
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+async function setSetting(key, value) {
+  const db = await openSettings();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(SETTINGS_STORE, 'readwrite');
+    tx.objectStore(SETTINGS_STORE).put(value, key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 // ─── Share target ────────────────────────────────────────────────────────────
+
+/**
+ * Which capture intent a share carries (RS-6), first match wins:
+ *   1. `?intent=skill` on the share action URL;
+ *   2. an `intent` form field, for clients that post one;
+ *   3. a `#skill` tag typed into the shared text;
+ *   4. the "Shared links become skills" toggle on the Capture screen.
+ */
+async function shareIntent(request, form, text) {
+  const fromQuery = new URL(request.url).searchParams.get('intent');
+  if (fromQuery === 'skill' || fromQuery === 'default') return fromQuery;
+  const fromForm = form?.get('intent');
+  if (fromForm === 'skill' || fromForm === 'default') return fromForm;
+  if (/(^|\s)#skill\b/i.test(text || '')) return 'skill';
+  return (await getSetting('shareIntent')) === 'skill' ? 'skill' : 'default';
+}
 
 /** Pulls the first http(s) URL out of arbitrary shared text. */
 function extractUrl(input) {
@@ -134,6 +193,7 @@ function extractUrl(input) {
 async function handleShare(request) {
   let url = null;
   let sharedText = '';
+  let intent = 'default';
 
   try {
     const form = await request.formData();
@@ -150,6 +210,8 @@ async function handleShare(request) {
       .join('\n')
       .replace(url || '', '')
       .trim();
+    intent = await shareIntent(request, form, sharedText);
+    sharedText = sharedText.replace(/(^|\s)#skill\b/gi, ' ').trim();
   } catch {
     // fall through to the error redirect below
   }
@@ -165,11 +227,15 @@ async function handleShare(request) {
     sharedText,
     note: null,
     captureSource: 'share_target',
+    intent,
     queuedAt: new Date().toISOString(),
   });
 
   // Straight back to a confirmation screen — the page flushes the queue on load.
-  return Response.redirect(`/#/captured?ref=${encodeURIComponent(clientRef)}`, 303);
+  return Response.redirect(
+    `/#/captured?ref=${encodeURIComponent(clientRef)}${intent === 'skill' ? '&intent=skill' : ''}`,
+    303,
+  );
 }
 
 // ─── Fetch routing ───────────────────────────────────────────────────────────
@@ -224,6 +290,10 @@ self.addEventListener('message', (event) => {
         event.source?.postMessage({ type: 'QUEUE_FLUSHED', ...result });
       }),
     );
+  }
+
+  if (data.type === 'SET_SHARE_INTENT') {
+    event.waitUntil(setSetting('shareIntent', data.intent === 'skill' ? 'skill' : 'default'));
   }
 
   if (data.type === 'ENQUEUE') {

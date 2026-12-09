@@ -10,6 +10,7 @@ import type {
   ProfileFact,
   ProfileResponse,
   Provenance,
+  SkillRecord,
   Spec,
   SpecItem,
   SocialPlatform,
@@ -158,6 +159,26 @@ export interface ReviewItem extends SpecItem {
   sourceExcerpts: SourceExcerpt[];
   autonomy: { autoImplement: boolean; dryRun: boolean; reason: string };
   affinity: { approve: number; forgo: number; defer: number } | null;
+  /** Present on create_skill items (RS-6). */
+  skill?: ReviewSkill | null;
+}
+
+export interface SkillPreview {
+  name: string;
+  description: string;
+  skillMd: string;
+  skillMdHash: string;
+  textOnly: boolean;
+  riskReasons: string[];
+  repairs: string[];
+}
+
+export interface ReviewSkill {
+  /** The SKILL.md that will be written, when it was authored up front. */
+  preview: SkillPreview | null;
+  /** The written skill and where it is installed, once the run has happened. */
+  record: SkillRecord | null;
+  installMode: 'bridge' | 'direct' | 'off';
 }
 
 export interface SpecView {
@@ -187,8 +208,10 @@ export interface JobStatus {
 
 export interface Capabilities {
   analysis: { provider: string; live: boolean };
-  speechToText: { provider: string; live: boolean };
+  /** Resolved provider: with ASR_PROVIDER=auto, which Whisper was found (or what to install). */
+  speechToText: { provider: string; live: boolean; detail?: string; mode?: string };
   vision: { provider: string; live: boolean };
+  skillInstall?: { mode: 'bridge' | 'direct' | 'off'; directory: string | null };
   browserAgent: boolean;
   socialAuth: { mode: string; available: boolean };
   autonomousImplementation: boolean;
@@ -259,7 +282,14 @@ export const api = {
 
   me: () => request<{ user: User }>('/v1/auth/me'),
 
-  capture: (input: { url: string; sharedText?: string; note?: string; captureSource?: string; clientRef?: string }) =>
+  capture: (input: {
+    url: string;
+    sharedText?: string;
+    note?: string;
+    captureSource?: string;
+    clientRef?: string;
+    intent?: 'default' | 'skill';
+  }) =>
     request<CaptureResponse>('/v1/links', { method: 'POST', body: input }),
 
   /** Universal capture: a link, a typed note, a voice memo or a photo. */
@@ -310,6 +340,17 @@ export const api = {
     request<{ reverted: boolean; steps: string[] }>(`/v1/specs/${specId}/revert/${itemId}`, { method: 'POST' }),
 
   run: (runId: string) => request<{ run: ImplementationRun }>(`/v1/runs/${runId}`),
+
+  skills: () => request<{ installMode: string; skills: SkillRecord[] }>('/v1/skills'),
+
+  skill: (name: string) => request<{ skill: SkillRecord; skillMd: string | null }>(`/v1/skills/${encodeURIComponent(name)}`),
+
+  /** The explicit Install tap, bound to the SKILL.md the user is looking at. */
+  approveSkillInstall: (name: string, skillMdHash: string) =>
+    request<{ skill: SkillRecord; note: string }>(`/v1/skills/${encodeURIComponent(name)}/approve-install`, {
+      method: 'POST',
+      body: { skillMdHash },
+    }),
 
   rerun: (jobId: string) => request<{ jobId: string }>(`/v1/links/${jobId}/rerun`, { method: 'POST' }),
 

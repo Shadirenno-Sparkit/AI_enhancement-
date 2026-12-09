@@ -1,6 +1,6 @@
 # AI Enhancement App — current handoff
 
-Updated 2026-09-29.
+Updated 2026-12-07.
 
 ## Product direction
 
@@ -28,8 +28,8 @@ npm test
 npm audit
 ```
 
-Current baseline: 131 tests pass; build and typecheck pass; `npm audit` reports
-zero known vulnerabilities.
+Current baseline: 158 tests pass (131 existing + 27 reel-to-skill); build and
+typecheck pass; `npm audit` reports zero known vulnerabilities.
 
 ## Current integrated product
 
@@ -60,6 +60,31 @@ zero known vulnerabilities.
   pretends OAuth succeeded.
 - Production dependencies were updated and the audit is clean.
 - `docs/COMMERCIALIZATION.md` now defines alpha, beta and paid-GA gates.
+
+## Reel to skill (branch `claude/reel-to-skill`, BRD in `docs/REEL_TO_SKILL_BRD.md`)
+
+- Skills are Claude Code folders: `_skills/<name>/SKILL.md` (frontmatter
+  `name` + `description` only) with `references/source.md` and
+  `references/source-transcript.md`. `implementation/skillFormat.ts` is the only
+  writer; old flat `_skills/*.md` migrate on first touch (originals kept in
+  `_skills/.migrated/`).
+- Approved skills install into `~/.claude/skills` via the desktop bridge
+  (`SKILL_INSTALL_MODE=bridge`, default) or the server (`direct`), with a backup
+  in `.aiapp-backup/` and undo that restores it. Only text-only skills install
+  without a tap; anything with code, shell, `allowed-tools` or links waits for
+  the user to approve its exact SKILL.md.
+- `ASR_PROVIDER=auto` is the default: OpenAI key → local Whisper (`whisper`,
+  `faster-whisper`, `uvx --from openai-whisper whisper`) → typed
+  `asr_setup_required` failure. `WHISPER_MODEL=small`.
+- yt-dlp runs as `uvx yt-dlp` when not installed; public posts are fetched
+  signed out first, operator cookies only on a login wall or empty media.
+- Capture intent `skill` ("Make it a skill"): no triage, one authored
+  `create_skill` item, auto-approved when text-only, trust dial still applies.
+- `npm run skill -- <url>` downloads and transcribes with no server;
+  `/reel-to-skill` in `.claude/skills/` drives it from Claude Code.
+- Not verified against live Instagram from the build sandbox (its network
+  blocks instagram.com); the path is covered by fake-binary tests. Run the
+  manual test in the PR before relying on it.
 
 ## Running the useful local path
 
@@ -96,7 +121,8 @@ computer as the server.
 
 Make the desktop bridge a bidirectional, verified action worker:
 
-- install approved skills into the user's real skill directory;
+- ~~install approved skills into the user's real skill directory;~~ done
+  (reel-to-skill, RS-3);
 - append approved standing instructions to the real instruction file;
 - install a genuine OS schedule whose action is the approved task; and
 - report execution results and undo data to the server.

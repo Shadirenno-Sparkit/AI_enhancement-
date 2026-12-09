@@ -5,6 +5,7 @@ coverage/
 *.tsbuildinfo
 
 # Local runtime data — never commit user artifacts, media, or databases
+.reel-to-skill/
 data/
 var/
 *.sqlite

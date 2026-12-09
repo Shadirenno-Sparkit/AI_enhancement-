@@ -22,6 +22,8 @@ import { clearBinaryCache } from '../ingestion/fetcher.js';
 export interface Harness {
   app: Express;
   dir: string;
+  /** Base URL of the running app, for clients (like the bridge) that use fetch directly. */
+  baseUrl: string;
   request: <T = unknown>(
     method: string,
     path: string,
@@ -64,6 +66,13 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
     // and the suite goes from ~17s to ~70s of failed downloads.
     YTDLP_BIN: 'aiapp-no-such-binary',
     FFMPEG_BIN: 'aiapp-no-such-binary',
+    // uv is commonly installed on developer machines; without this the
+    // resolver would fall back to `uvx yt-dlp` and hit the network.
+    UVX_BIN: 'aiapp-no-such-binary',
+    WHISPER_BIN: 'aiapp-no-such-binary',
+    // Never touch the developer's real ~/.claude/skills from a test.
+    CLAUDE_SKILLS_DIR: path.join(dir, 'claude-skills'),
+    SKILL_INSTALL_MODE: 'bridge',
     YTDLP_COOKIES_FROM_BROWSER: '',
     YTDLP_COOKIES_FILE: '',
     // Off by default so a stray quiet-hours window cannot make a notification
@@ -132,6 +141,7 @@ export async function createHarness(env: Record<string, string> = {}): Promise<H
   return {
     app,
     dir,
+    baseUrl: base,
     request,
     signup,
     async close() {

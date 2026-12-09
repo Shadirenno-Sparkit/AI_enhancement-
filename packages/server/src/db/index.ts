@@ -47,6 +47,8 @@ const ADDED_COLUMNS: { table: string; column: string; definition: string }[] = [
   { table: 'specs', column: 'domains', definition: "TEXT NOT NULL DEFAULT '[]'" },
   { table: 'specs', column: 'proposed_facts', definition: "TEXT NOT NULL DEFAULT '[]'" },
   { table: 'runs', column: 'confirmed_item_ids', definition: "TEXT NOT NULL DEFAULT '[]'" },
+  { table: 'jobs', column: 'intent', definition: "TEXT NOT NULL DEFAULT 'default'" },
+  { table: 'jobs', column: 'stage_costs', definition: "TEXT NOT NULL DEFAULT '{}'" },
 ];
 
 function migrate(db: Db): void {

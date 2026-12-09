@@ -22,7 +22,8 @@
     "start": "npm run start --workspace @aiapp/server",
     "test": "npm run test --workspace @aiapp/server",
     "typecheck": "tsc -b packages/shared packages/server",
-    "bridge": "npm run start --workspace @aiapp/desktop-bridge"
+    "bridge": "npm run start --workspace @aiapp/desktop-bridge",
+    "skill": "npm run build --silent --workspace @aiapp/shared && tsx packages/server/src/cli/skill.ts"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",

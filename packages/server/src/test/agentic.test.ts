@@ -77,8 +77,9 @@ describe('agentic implementation', () => {
     });
     await runQueue();
 
-    // The skill landed where it is actually usable, under the name the model chose.
-    const skillFile = path.join(harness.dir, 'artifacts', userId, '_skills', 'weekly-review.md');
+    // The skill landed where it is actually usable, under the name the model
+    // chose, in the folder layout Claude Code loads (RS-1).
+    const skillFile = path.join(harness.dir, 'artifacts', userId, '_skills', 'weekly-review', 'SKILL.md');
     expect(fs.existsSync(skillFile)).toBe(true);
     expect(fs.readFileSync(skillFile, 'utf8')).toContain('## What this does');
 
@@ -154,7 +155,7 @@ describe('agentic implementation', () => {
     );
     const actions = run.body.run.items[0]!.actions;
     expect(actions.some((entry) => entry.startsWith('Blocked:'))).toBe(true);
-    expect(fs.existsSync(path.join(harness.dir, 'artifacts', userId, '_skills', 'safe-skill.md'))).toBe(true);
+    expect(fs.existsSync(path.join(harness.dir, 'artifacts', userId, '_skills', 'safe-skill', 'SKILL.md'))).toBe(true);
   });
 
   it('never exposes a tool beyond what its item type is allowed', () => {

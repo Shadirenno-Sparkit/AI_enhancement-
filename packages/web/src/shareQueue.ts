@@ -15,6 +15,8 @@ export interface QueuedCapture {
   sharedText?: string;
   note?: string | null;
   captureSource?: string;
+  /** RS-6: `skill` makes the capture a one-tap Claude Code skill. */
+  intent?: 'default' | 'skill';
   queuedAt: string;
 }
 
@@ -54,6 +56,14 @@ export async function flushQueue(): Promise<{ sent: number; remaining: number } 
 
 export async function queueStatus(): Promise<{ count: number; entries: QueuedCapture[] } | null> {
   return ask<{ count: number; entries: QueuedCapture[] }>({ type: 'QUEUE_STATUS' }, 'QUEUE_STATUS');
+}
+
+/**
+ * Tells the service worker whether links shared from other apps should become
+ * skills. The share sheet cannot carry that choice itself, so it is stored.
+ */
+export function setShareIntent(intent: 'default' | 'skill'): void {
+  controller()?.postMessage({ type: 'SET_SHARE_INTENT', intent });
 }
 
 /** Queues a capture locally — used when a direct submit fails while offline. */

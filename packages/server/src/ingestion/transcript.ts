@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import type { InsightSegment, Platform, Provenance } from '@aiapp/shared';
 import { PROVENANCE_CONFIDENCE } from '@aiapp/shared';
 import { config } from '../config.js';
-import { asr, asrCostUsd } from '../providers/asr.js';
+import { ASR_SETUP_HINT, asrCostUsd, resolveAsr } from '../providers/asr.js';
 import { vision } from '../providers/vision.js';
 import { createLogger, errorMessage } from '../util/logger.js';
 import type { FetchedMedia } from './fetcher.js';
@@ -21,6 +21,10 @@ export interface TranscriptResult {
   cost: { asrSeconds: number; usd: number };
   /** Set when the waterfall exhausted every step without usable text. */
   failureReason?: string | null;
+  /** Typed cause, e.g. `asr_setup_required` when audio arrived but nothing could transcribe it. */
+  failureCode?: string | null;
+  /** Which speech provider ran, for the per-stage cost log. */
+  asrProvider?: string | null;
 }
 
 /**
@@ -45,6 +49,8 @@ export async function runTranscriptWaterfall(input: {
   let durationSec: number | null = input.media.durationSec ?? null;
   let vtt: string | null = null;
   let order = 0;
+  let asrMissing = false;
+  let asrProviderName: string | null = null;
 
   const push = (
     text: string,
@@ -102,8 +108,10 @@ export async function runTranscriptWaterfall(input: {
 
   // ── Step 3 — audio ASR, only when no caption track produced text.
   if (captionCues.length === 0 && input.media.audioPath) {
-    const provider = asr();
+    const provider = await resolveAsr();
+    asrMissing = !provider.live;
     if (provider.live) {
+      asrProviderName = provider.name;
       try {
         const result = await provider.transcribe(input.media.audioPath);
         if (result && result.text) {
@@ -168,7 +176,11 @@ export async function runTranscriptWaterfall(input: {
     }
   }
 
-  const failureReason = segments.length === 0 ? describeFailure(input.media, input.platform) : null;
+  const failureReason = segments.length === 0 ? await describeFailure(input.media, input.platform) : null;
+  // Audio arrived but there was nothing to transcribe it with: that is a setup
+  // problem with a known fix, not a verdict on the post (RS-4).
+  const failureCode =
+    segments.length === 0 ? (asrMissing && !input.media.inaccessible ? 'asr_setup_required' : 'extraction_failed') : null;
 
   return {
     segments,
@@ -178,6 +190,8 @@ export async function runTranscriptWaterfall(input: {
     methodsUsed,
     cost,
     failureReason,
+    failureCode,
+    asrProvider: asrProviderName,
   };
 }
 
@@ -222,12 +236,13 @@ function extractMeaningfulLines(text: string): string[] {
  * Plain-language explanation of why nothing could be extracted (BR-U7).
  * The user is told what happened; the system never fabricates content.
  */
-function describeFailure(media: FetchedMedia, platform: Platform): string {
+async function describeFailure(media: FetchedMedia, platform: Platform): Promise<string> {
   if (media.inaccessible && media.inaccessibleReason) return media.inaccessibleReason;
 
   const cfg = config();
   const missing: string[] = [];
-  if (!asr().live) missing.push('speech-to-text is not configured');
+  const speechMissing = !(await resolveAsr()).live;
+  if (speechMissing) missing.push('speech-to-text is not configured');
   if (!vision().live) missing.push('vision/OCR is not configured');
   if (!cfg.enableBrowserAgent) missing.push('the browser agent is disabled');
 
@@ -237,6 +252,8 @@ function describeFailure(media: FetchedMedia, platform: Platform): string {
       : 'No caption track, audio, on-screen text or readable page text could be retrieved for this link.';
 
   return missing.length > 0
-    ? `${base} Nothing was extracted because ${missing.join(', ')}. Add the relevant provider keys and re-run this link to try again.`
+    ? `${base} Nothing was extracted because ${missing.join(', ')}. ${
+        speechMissing ? ASR_SETUP_HINT : 'Add the relevant provider keys'
+      } Then re-run this link to try again.`
     : `${base} Nothing usable was extracted, so no spec was written for it.`;
 }

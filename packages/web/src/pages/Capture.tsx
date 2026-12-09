@@ -4,7 +4,7 @@ import { PLATFORM_LABELS, extractUrl, resolvePlatform } from '@aiapp/shared';
 import { ApiError, api } from '../api';
 import { Notice, Spinner } from '../components/ui';
 import { useOnline } from '../hooks';
-import { enqueueCapture, flushQueue, queueStatus } from '../shareQueue';
+import { enqueueCapture, flushQueue, queueStatus, setShareIntent } from '../shareQueue';
 
 /**
  * Capture — anything you ran into, in whatever form you ran into it.
@@ -15,6 +15,21 @@ import { enqueueCapture, flushQueue, queueStatus } from '../shareQueue';
  * text with provenance on the server, so the tabs differ only in how the text
  * is obtained.
  */
+
+const SHARE_INTENT_KEY = 'aiapp.shareIntent';
+
+function storedShareIntent(): boolean {
+  try {
+    return localStorage.getItem(SHARE_INTENT_KEY) === 'skill';
+  } catch {
+    return false;
+  }
+}
+
+/** `#/capture?intent=skill` (the home-screen "Make a skill" shortcut) starts with the toggle on. */
+function skillFromRoute(): boolean {
+  return /[?&]intent=skill\b/.test(window.location.hash);
+}
 
 const MODES: { kind: InputKind; label: string; hint: string }[] = [
   { kind: 'link', label: 'Link', hint: 'Paste a post, article or video' },
@@ -32,6 +47,7 @@ export function Capture({
 }): JSX.Element {
   const [mode, setMode] = useState<InputKind>('link');
   const [queued, setQueued] = useState(0);
+  const [shareAsSkill, setShareAsSkill] = useState(storedShareIntent);
   const online = useOnline();
 
   useEffect(() => {
@@ -113,6 +129,29 @@ export function Capture({
         <p className="faint" style={{ marginTop: 10 }}>
           Share targets need the installed app, and the app must be served over HTTPS (or localhost).
         </p>
+        <label className="checkbox-row" style={{ padding: 0, marginTop: 10 }}>
+          <input
+            type="checkbox"
+            checked={shareAsSkill}
+            onChange={(event) => {
+              const next = event.target.checked;
+              setShareAsSkill(next);
+              try {
+                localStorage.setItem(SHARE_INTENT_KEY, next ? 'skill' : 'default');
+              } catch {
+                // Private mode: the service worker still gets told below.
+              }
+              setShareIntent(next ? 'skill' : 'default');
+            }}
+          />
+          <span>
+            <strong>Shared links become Claude Code skills</strong>
+            <span className="faint" style={{ display: 'block' }}>
+              Or add <code>#skill</code> to a single share. Text-only skills install straight away; anything with
+              commands or links waits for you to review it.
+            </span>
+          </span>
+        </label>
       </div>
     </>
   );
@@ -131,6 +170,7 @@ function LinkCapture({
 }): JSX.Element {
   const [text, setText] = useState('');
   const [note, setNote] = useState('');
+  const [asSkill, setAsSkill] = useState(skillFromRoute);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -147,10 +187,17 @@ function LinkCapture({
     setBusy(true);
     setError(null);
     try {
-      const result = await api.capture({ url: text.trim(), note: note.trim() || undefined, captureSource: 'paste' });
+      const intent = asSkill ? 'skill' : 'default';
+      const result = await api.capture({ url: text.trim(), note: note.trim() || undefined, captureSource: 'paste', intent });
       setText('');
       setNote('');
-      toast(result.deduped ? 'Already captured — opening it' : 'Captured. Reading it now.');
+      toast(
+        result.deduped && result.state !== 'RECEIVED'
+          ? 'Already captured — opening it'
+          : asSkill
+            ? 'Captured. Writing a Claude Code skill from it.'
+            : 'Captured. Reading it now.',
+      );
       onCaptured(result.jobId);
     } catch (err) {
       // Offline or the server is unreachable: queue it rather than lose it (BR-C7).
@@ -161,6 +208,7 @@ function LinkCapture({
           sharedText: text.trim(),
           note: note.trim() || null,
           captureSource: 'paste',
+          intent: asSkill ? 'skill' : 'default',
           queuedAt: new Date().toISOString(),
         });
         setText('');
@@ -214,9 +262,19 @@ function LinkCapture({
           />
         </div>
 
+        <label className="checkbox-row" style={{ padding: '0 0 12px' }}>
+          <input type="checkbox" checked={asSkill} onChange={(event) => setAsSkill(event.target.checked)} />
+          <span>
+            <strong>Make it a skill</strong>
+            <span className="faint" style={{ display: 'block' }}>
+              Skip the plan: write one Claude Code skill from this post and install it.
+            </span>
+          </span>
+        </label>
+
         <button className="btn btn--block" type="submit" disabled={busy || !text.trim()}>
           {busy ? <Spinner label="Capturing" /> : null}
-          Capture
+          {asSkill ? 'Make it a skill' : 'Capture'}
         </button>
       </form>
     </>

@@ -151,6 +151,24 @@ URLs per provider — configuration rather than architecture.
 
 ---
 
+## Reel to skill ([REEL_TO_SKILL_BRD.md](REEL_TO_SKILL_BRD.md))
+
+All tests below are in `packages/server/src/test/skills.test.ts` unless noted.
+
+| ID | Requirement | Status | Implementation | Verified by |
+| --- | --- | --- | --- | --- |
+| RS-1 | Claude Code skill format: `<name>/SKILL.md`, frontmatter only `name` + `description`, provenance in `references/source.md`, idempotent migration of flat `_skills/*.md`, per-link copy kept | ✅ | `implementation/skillFormat.ts` (`writeSkill`, `migrateFlatSkills`), used by `handlers.ts` `createSkill` and `tools.ts` `list_skills`/`read_skill`/`write_skill` via `implementation/skillPersist.ts`; per-link copy at `artifacts/<name>/`; export walks folders (`api/routes/artifacts.ts`) | "accepts a good skill and renders only name and description as frontmatter", "moves flat _skills/*.md into folders, preserving content, and is idempotent", `agentic.test.ts` skill paths |
+| RS-2 | skill-creator authoring; transcript as `references/source-transcript.md`; validator repairs or rejects | ✅ | `implementation/skillAuthoring.ts` (`SKILL_CREATOR_RULES`, `authorSkill`, offline `draftSkillOffline`, `fenceTranscript`); `validateSkill` in `skillFormat.ts`; rules also given to the agentic run (`agentic.ts`) and the `write_skill` tool | "repairs a bad name…", "rejects a missing description…", "shortens a description over 1024…", "moves a body over 500 lines…", "requires the name to match its folder", "adds a 'Use when' trigger…" |
+| RS-3 | Install into Claude Code: `/v1/skills` routes, per-device install status, bridge install pass with backup, `safeJoin`, `SKILL_INSTALL_MODE`, undo restores backup | ✅ | `api/routes/skills.ts`, `repo/skills.ts`, `db/schema.sql` (`skills`, `skill_installs`), `implementation/skillInstall.ts` (direct mode), `desktop-bridge/src/bridge.js` `skillInstallPass`; undo via `uninstall_skill`/`restore_skill` steps in `handlers.ts` `undoItem` | "installs into CLAUDE_SKILLS_DIR with a backup, skips when current, and undo restores the backup", "refuses a file path that would escape…", "installs directly when SKILL_INSTALL_MODE=direct…", "requires auth and never shows one user another user's skill" |
+| RS-4 | `ASR_PROVIDER=auto` default: OpenAI → local Whisper (`whisper`, `faster-whisper`, `uvx --from openai-whisper whisper`) → typed setup failure; `WHISPER_MODEL=small`; faster-whisper args; Settings shows live provider | ✅ | `providers/asr.ts` (`resolveAsr`, `detectLocalWhisper`, `whisperArgs`, `describeAsr`), `ingestion/transcript.ts` `asr_setup_required`, `orchestrator/pipeline.ts` `configure_provider`, `/v1/capabilities`, `web/src/pages/Settings.tsx`, `config.ts`, `.env.example` | "prefers OpenAI, then whisper, then faster-whisper, then uvx, then a typed setup failure", "turns audio with no speech-to-text into a typed setup failure, never 'no insight'" |
+| RS-5 | yt-dlp via uvx; signed-out first, cookies only on login wall / empty media | ✅ | `ingestion/fetcher.ts` `resolveYtDlp`, `runYtDlp` / `runYtDlpOnce`; method `uvx:yt-dlp` | "falls back to `uvx yt-dlp` with identical arguments and records it", "tries signed out first and spends configured cookies only on a login wall" |
+| RS-6 | "Make it a skill" intent: captures API, Capture toggle, share-target param; no triage threshold; exactly one `create_skill`; capture = approval; trust dial applies; text-only guardrail; Review shows name/description/install status | ✅ | `shared/src/types.ts` `CaptureIntent`; `api/routes/captures.ts`/`links.ts`; `orchestrator/skillPlan.ts`; pre-approval bound to SKILL.md hash in `api/routes/specs.ts` + `repo/skills.ts`; `web/public/sw.js` + `manifest.webmanifest`; `web/src/pages/Capture.tsx`, `Review.tsx` `SkillPanel` | "yields exactly one create_skill item, approved and run under the default trust posture", "still respects the trust dial…", "holds a skill with shell commands for an explicit tap…", "waits for the Install tap on a non-text-only skill, bound to the SKILL.md hash", "switches an already captured link to the skill path…" |
+| RS-7 | Start from Claude Code: `npm run skill -- <url>` with no server; `.claude/skills/reel-to-skill/SKILL.md` | ✅ | `server/src/cli/skill.ts` (also `--validate`), root `package.json` `skill` script, `.claude/skills/reel-to-skill/SKILL.md` | "downloads and transcribes with no server, and prints the transcript and metadata paths" (also validates the repo skill) |
+| RS-8 | Dedupe against close existing skills *(Could)* | ✅ | `findCloseMatch` + `writeSkill({ dedupe: true })` in `skillFormat.ts`; `list_skills` returns descriptions; repo skill step 6 | "updates a close existing skill instead of writing a near-copy" |
+| RS-9 | Per-stage cost in the run log *(Could)* | ✅ | `jobs.stage_costs` + `addStageCost` (`repo/jobs.ts`), recorded in `pipeline.ts` / `skillPlan.ts` / `handlers.ts`, rendered by `writeRunLog` "Cost by stage" | asserted in "yields exactly one create_skill item…" |
+
+---
+
 ## Open questions from the source documents
 
 Both documents end with open questions. Where this implementation takes a
@@ -161,7 +179,7 @@ position, it is recorded here.
 | Q1 — Desktop sync mechanism | **Both.** A dependency-free polling bridge (no inbound connection, writes only inside the destination) *and* a zip export for people who would rather not run anything. |
 | Q2 — Platform priority beyond YouTube | Instagram and TikTok first — they are the hardest (no caption tracks) and the highest-volume for this content, so the ASR + OCR paths are built and tested rather than stubbed. |
 | Q3 — Default trust posture | **Balanced**: safe items (skills, instructions, generated files) auto-implement on approval; anything that schedules, downloads, connects or executes asks again. Configurable per user. |
-| Q4 — ASR / multimodal providers | Provider-agnostic with four ASR backends and two vision backends. Whisper-class is the documented default on cost; nothing is hard-wired. |
+| Q4 — ASR / multimodal providers | Provider-agnostic with four ASR backends and two vision backends. Since RS-4 the default is `auto`: OpenAI when keyed, otherwise a free local Whisper when one is installed. |
 | Q5 — Notification channel | In-app always (it cannot fail), push and email opt-in, with quiet hours batching to prevent the fatigue risk in BRD R7. |
 | Q6 — Retention | Raw media purged after `MEDIA_RETENTION_DAYS` (default 14); derived text kept. User-initiated erasure removes everything and de-identifies the audit log rather than destroying it. |
 | Q7 — Org/team model | Deferred to Phase 2, as both documents propose. |

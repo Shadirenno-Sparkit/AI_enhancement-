@@ -31,6 +31,7 @@ export interface AsrProvider {
 /** Per-minute prices used for budget accounting only. Spec §6.2 Step 3. */
 const PRICE_PER_MINUTE: Record<string, number> = {
   openai: 0.006,
+  none: 0,
   'whisper-local': 0,
   assemblyai: 0.0062,
   deepgram: 0.0043,
@@ -99,42 +100,126 @@ class OpenAiAsrProvider implements AsrProvider {
   }
 }
 
-/** Local whisper.cpp / faster-whisper CLI producing a JSON sidecar. */
-class LocalWhisperProvider implements AsrProvider {
+/** Which command-line Whisper is being driven; their arguments differ. */
+export type WhisperFlavor = 'openai-whisper' | 'faster-whisper' | 'whisper-cpp';
+
+export interface WhisperCommand {
+  bin: string;
+  /** Arguments before the audio path, e.g. `--from openai-whisper whisper` for uvx. */
+  prefixArgs: string[];
+  flavor: WhisperFlavor;
+  /** Human label for Settings and logs. */
+  label: string;
+}
+
+/** Infers the CLI dialect from the binary name. */
+export function whisperFlavorFor(bin: string): WhisperFlavor {
+  const base = path.basename(bin).toLowerCase();
+  if (base.includes('faster-whisper') || base.includes('ctranslate2')) return 'faster-whisper';
+  if (base.includes('whisper-cli') || base.includes('whisper-cpp') || base === 'main') return 'whisper-cpp';
+  return 'openai-whisper';
+}
+
+/**
+ * The arguments each Whisper CLI needs to write `<stem>.json` into `outDir`.
+ *
+ * openai-whisper and the faster-whisper CLIs (whisper-ctranslate2,
+ * faster-whisper-xxl) share argparse-style flags, but differ on the CPU
+ * precision switch: openai-whisper wants `--fp16 False` to avoid a slow
+ * fallback warning, while faster-whisper rejects `--fp16` and takes
+ * `--compute_type`. whisper.cpp uses short flags and an output prefix.
+ */
+export function whisperArgs(command: WhisperCommand, audioPath: string, model: string, outDir: string): string[] {
+  const stem = path.basename(audioPath, path.extname(audioPath));
+  switch (command.flavor) {
+    case 'whisper-cpp':
+      return [...command.prefixArgs, '-m', model, '-f', audioPath, '-oj', '-of', path.join(outDir, stem)];
+    case 'faster-whisper':
+      return [
+        ...command.prefixArgs,
+        audioPath,
+        '--model',
+        model,
+        '--compute_type',
+        'int8',
+        '--output_format',
+        'json',
+        '--output_dir',
+        outDir,
+      ];
+    default:
+      return [
+        ...command.prefixArgs,
+        audioPath,
+        '--model',
+        model,
+        '--fp16',
+        'False',
+        '--output_format',
+        'json',
+        '--output_dir',
+        outDir,
+      ];
+  }
+}
+
+/** Reads the JSON any of the supported CLIs writes. */
+export function parseWhisperJson(raw: unknown): { text: string; language: string; segments: AsrSegment[] } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const body = raw as {
+    text?: string;
+    language?: string;
+    segments?: { start: number; end: number; text: string }[];
+    // whisper.cpp
+    result?: { language?: string };
+    transcription?: { offsets?: { from: number; to: number }; text: string }[];
+  };
+  if (Array.isArray(body.transcription)) {
+    const segments = body.transcription.map((entry) => ({
+      startSec: (entry.offsets?.from ?? 0) / 1000,
+      endSec: (entry.offsets?.to ?? 0) / 1000,
+      text: entry.text.trim(),
+    }));
+    return {
+      text: segments.map((segment) => segment.text).join(' ').trim(),
+      language: body.result?.language ?? 'en',
+      segments,
+    };
+  }
+  const segments: AsrSegment[] = (body.segments ?? []).map((s) => ({ startSec: s.start, endSec: s.end, text: s.text.trim() }));
+  const text = (body.text ?? segments.map((segment) => segment.text).join(' ')).trim();
+  return { text, language: body.language ?? 'en', segments };
+}
+
+/** A local Whisper CLI producing a JSON sidecar. Free; needs ffmpeg. */
+export class LocalWhisperProvider implements AsrProvider {
   readonly name = 'whisper-local';
   readonly live = true;
+  readonly command: WhisperCommand;
+
+  constructor(command?: WhisperCommand) {
+    const bin = config().whisperBin;
+    this.command = command ?? { bin, prefixArgs: [], flavor: whisperFlavorFor(bin), label: bin };
+  }
 
   async transcribe(audioPath: string): Promise<AsrResult | null> {
     const cfg = config();
     const outDir = path.dirname(audioPath);
-    const code = await run(cfg.whisperBin, [
-      audioPath,
-      '--model',
-      cfg.whisperModel,
-      '--output_format',
-      'json',
-      '--output_dir',
-      outDir,
-    ]);
-    if (code !== 0) return null;
+    const code = await run(this.command.bin, whisperArgs(this.command, audioPath, cfg.whisperModel, outDir), 30 * 60_000);
+    if (code !== 0) {
+      log.error('local whisper exited with an error', { command: this.command.label, code });
+      return null;
+    }
 
     const jsonPath = path.join(outDir, `${path.basename(audioPath, path.extname(audioPath))}.json`);
     try {
-      const raw = JSON.parse(await fs.readFile(jsonPath, 'utf8')) as {
-        text: string;
-        language?: string;
-        segments?: { start: number; end: number; text: string }[];
-      };
-      const segments: AsrSegment[] = (raw.segments ?? []).map((s) => ({
-        startSec: s.start,
-        endSec: s.end,
-        text: s.text.trim(),
-      }));
+      const parsed = parseWhisperJson(JSON.parse(await fs.readFile(jsonPath, 'utf8')));
+      if (!parsed) return null;
       return {
-        text: raw.text.trim(),
-        segments,
-        language: raw.language ?? 'en',
-        durationSec: segments.at(-1)?.endSec ?? 0,
+        text: parsed.text,
+        segments: parsed.segments,
+        language: parsed.language,
+        durationSec: parsed.segments.at(-1)?.endSec ?? 0,
         confidence: 0.85,
         provider: this.name,
       };
@@ -144,6 +229,22 @@ class LocalWhisperProvider implements AsrProvider {
     }
   }
 }
+
+/**
+ * ASR_PROVIDER=auto found nothing. Not live, and says exactly what to install,
+ * so a clip with no captions becomes a typed setup failure — never "no insight".
+ */
+export class UnconfiguredAsrProvider implements AsrProvider {
+  readonly name = 'none';
+  readonly live = false;
+  async transcribe(): Promise<AsrResult | null> {
+    return null;
+  }
+}
+
+export const ASR_SETUP_HINT =
+  'Install a free local Whisper (install uv, which runs `uvx --from openai-whisper whisper` on demand, or ' +
+  '`pip install openai-whisper`, plus ffmpeg), or set OPENAI_API_KEY.';
 
 /** AssemblyAI Universal — chosen when hallucination rate matters most. */
 class AssemblyAiProvider implements AsrProvider {
@@ -243,20 +344,96 @@ class DeepgramProvider implements AsrProvider {
   }
 }
 
-function run(bin: string, args: string[]): Promise<number> {
+function run(bin: string, args: string[], timeoutMs = 60_000): Promise<number> {
   return new Promise((resolve) => {
+    let settled = false;
+    const finish = (code: number): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(code);
+    };
     const child = spawn(bin, args, { stdio: 'ignore' });
-    child.on('error', () => resolve(-1));
-    child.on('close', (code) => resolve(code ?? -1));
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(-1);
+    }, timeoutMs);
+    child.on('error', () => finish(-1));
+    child.on('close', (code) => finish(code ?? -1));
   });
+}
+
+/**
+ * Finds a local Whisper for ASR_PROVIDER=auto (RS-4), in order: an explicit
+ * WHISPER_BIN, `whisper`, `faster-whisper`, then `uvx --from openai-whisper
+ * whisper`. uv is only checked for presence — its first run downloads Whisper,
+ * which is too slow to do as a probe.
+ */
+export async function detectLocalWhisper(): Promise<WhisperCommand | null> {
+  const cfg = config();
+  const candidates = [...new Set([...(cfg.whisperBinExplicit ? [cfg.whisperBin] : []), 'whisper', 'faster-whisper'])];
+  for (const bin of candidates) {
+    if ((await run(bin, ['--help'], 20_000)) === 0) {
+      return { bin, prefixArgs: [], flavor: whisperFlavorFor(bin), label: bin };
+    }
+  }
+  if ((await run(cfg.uvxBin, ['--version'], 10_000)) === 0) {
+    return {
+      bin: cfg.uvxBin,
+      prefixArgs: ['--from', 'openai-whisper', 'whisper'],
+      flavor: 'openai-whisper',
+      label: 'uvx --from openai-whisper whisper',
+    };
+  }
+  return null;
 }
 
 let cached: AsrProvider | null = null;
 
+/**
+ * The speech-to-text provider, resolving ASR_PROVIDER=auto (RS-4): OpenAI when
+ * a key is set, else a detected local Whisper, else a not-live provider that
+ * produces a typed setup failure. Prefer this over `asr()` anywhere async.
+ */
+export async function resolveAsr(): Promise<AsrProvider> {
+  if (cached) return cached;
+  const cfg = config();
+  if (cfg.asrProvider !== 'auto') return asr();
+  if (cfg.openaiApiKey) {
+    cached = new OpenAiAsrProvider(cfg.openaiApiKey);
+  } else {
+    const whisper = await detectLocalWhisper();
+    cached = whisper ? new LocalWhisperProvider(whisper) : new UnconfiguredAsrProvider();
+    if (!whisper) log.warn('no speech-to-text available', { hint: ASR_SETUP_HINT });
+  }
+  return cached;
+}
+
+/** One line for Settings: which provider is live and how it runs. */
+export async function describeAsr(): Promise<{ provider: string; live: boolean; detail: string; mode: string }> {
+  const provider = await resolveAsr();
+  const mode = config().asrProvider;
+  if (provider instanceof LocalWhisperProvider) {
+    return { provider: provider.name, live: true, mode, detail: `${provider.command.label} · model ${config().whisperModel}` };
+  }
+  if (!provider.live) return { provider: provider.name, live: false, mode, detail: ASR_SETUP_HINT };
+  return { provider: provider.name, live: true, mode, detail: provider.name === 'openai' ? 'OpenAI Whisper API (paid)' : provider.name };
+}
+
+/**
+ * Synchronous accessor. Under `auto` it can only answer from a previous
+ * `resolveAsr()` (or the OpenAI key); before that it reports not-live.
+ */
 export function asr(): AsrProvider {
   if (cached) return cached;
   const cfg = config();
   switch (cfg.asrProvider) {
+    case 'auto':
+      if (cfg.openaiApiKey) {
+        cached = new OpenAiAsrProvider(cfg.openaiApiKey);
+        return cached;
+      }
+      return new UnconfiguredAsrProvider();
     case 'openai':
       cached = cfg.openaiApiKey ? new OpenAiAsrProvider(cfg.openaiApiKey) : new StubAsrProvider();
       break;

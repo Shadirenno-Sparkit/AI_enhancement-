@@ -7,10 +7,12 @@ import type {
   Job,
   Spec,
   SpecItem,
+  StageCosts,
 } from '@aiapp/shared';
 import {
   ARTIFACT_DIRS,
   ARTIFACT_FILES,
+  COST_STAGES,
   INDEX_FILE,
   PLATFORM_LABELS,
   folderNameFor,
@@ -304,6 +306,7 @@ export async function writeRunLog(
   folderName: string,
   run: ImplementationRun,
   items: SpecItem[],
+  stageCosts?: StageCosts | null,
 ): Promise<void> {
   const folder = jobFolder(userId, folderName);
   const byId = new Map(items.map((item) => [item.itemId, item]));
@@ -344,6 +347,27 @@ export async function writeRunLog(
       for (const artifact of result.artifacts) lines.push(`- \`${artifact}\``);
       lines.push('');
     }
+  }
+
+  // RS-9: what each stage of getting here cost, so "free" is checkable.
+  const stages = COST_STAGES.filter((stage) => stageCosts?.[stage]);
+  if (stages.length > 0) {
+    lines.push('## Cost by stage', '', '| Stage | Method | Time | Usage | Cost (USD) |', '| --- | --- | --- | --- | --- |');
+    let total = 0;
+    for (const stage of stages) {
+      const cost = stageCosts![stage]!;
+      total += cost.usd;
+      const usage = [
+        cost.asrSeconds ? `${Math.round(cost.asrSeconds)}s audio` : '',
+        cost.modelTokens ? `${cost.modelTokens} tokens` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
+      lines.push(
+        `| ${stage} | ${escapeCell(cost.method ?? '—')} | ${(cost.ms / 1000).toFixed(1)}s | ${usage || '—'} | $${cost.usd.toFixed(4)} |`,
+      );
+    }
+    lines.push(`| **total** | | | | **$${total.toFixed(4)}** |`, '');
   }
 
   if (run.actions.length > 0) {
